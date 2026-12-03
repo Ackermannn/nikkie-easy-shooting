@@ -23,6 +23,11 @@
   const PACK_LIFE = 12;     // 血包存活秒数
   const PACK_H = 0.5;       // 血包世界高度（米）
 
+  // 掩体是场景实体：敌人在玩家躲藏时改打掩体，掩体血量为 0 就整体坍塌
+  const COVER_MAX_HP = 620;
+  // 掩体顶沿的屏幕 y（躲藏时 .cover 高 22.4em / bottom:-0.8% → 顶沿 ≈ 0.287 舞台宽 → 367）
+  const COVER_TOP_Y = 367;
+
   const ENEMY_DEF = {
     drone: {
       hp: 2, speed: 4.4, h: 0.95, hitW: 0.38, score: 100,
@@ -38,6 +43,23 @@
     },
   };
 
+  /* ---------------------- 波次难度系数（只缩放攻击性） ----------------------
+     用户反馈：前几关太难。这里不动 hp / speed（"打不死"和"太能打"是两种体验），
+     只把敌人的【命中率 / 开火间隔 / 单发伤害】按波次缩放：
+       第 1 关 0.42 → 第 4 关约 0.71 → 第 7 关及以后 1.0（回到原难度）
+     ramp 用线性而非曲线，越小越软是平滑过渡，玩家不会在第 6/7 关撞到突兀的墙。 */
+  function waveDiff(wave) {
+    const ramp = Math.min(1, Math.max(0, (wave - 1) / 6)); // 1→0，7→1
+    return 0.42 + 0.58 * ramp;                              // 0.42 → 1.0
+  }
+  // 射击间隔倍数：第 1 关 1.58 → 第 7 关起 1.0。用 2-diff 而不是 1/diff，
+  // 是为了避免它和命中率、伤害三重相乘后把前几关压成"完全没有威胁"。
+  function fireGapMul(wave) {
+    return 2 - waveDiff(wave);
+  }
+  // 命中率缩放后的绝对下限：再软也要保留一点威胁感
+  const ACC_FLOOR = 0.08;
+
   const LANES = [-2.6, -1.3, 1.3, 2.6];
 
   /* ------------------------------ DOM ------------------------------ */
@@ -46,7 +68,12 @@
   const canvas = $('scene');
   const ctx = canvas.getContext('2d');
   const charEl = $('character');
+  const coverEl = $('cover');
+  const coverFrontEl = null; // 前层掩体已移除（index.html 不再有 #cover-front），保留变量名兼容旧调用
+  const coverBarEl = null; // 血条已移除（index.html 不再有 #cover-bar），保留变量名兼容旧调用
+  const coverFillEl = null; // 血条已移除（index.html 不再有 #cover-fill），保留变量名兼容旧调用
   const charKickEl = $('char-kick');
+  const charHurtEl = $('char-hurt');
   const crossEl = $('crosshair');
   const hurtEl = $('hurt-overlay');
   const bannerEl = $('wave-banner');
@@ -114,6 +141,9 @@
     spawnT: 0,
     inWave: false,
     waveDelay: 0,
+    inCover: false,
+    coverHp: COVER_MAX_HP,
+    coverAlive: true,
   };
 
   try {
@@ -126,6 +156,63 @@
     out: null,
     noise: null,
     muted: false,
+
+    /* 受伤语音池：3 个 <audio> 预先建好复用，避免每次 new Audio() 的首次解码延迟。
+       音频走 HTMLAudioElement，绕开 WebAudio 的 muted 链路，所以下面 voiceHurt()
+       自己判 SFX.muted。 */
+    voiceEls: null,
+    voiceLast: null,
+    voiceAt: 0,
+
+    voiceInit() {
+      if (this.voiceEls) return;
+      const list = [];
+      for (let i = 1; i <= 3; i++) {
+        const a = new Audio('assets/voice/c010_Damage_' + i + '.wav');
+        a.preload = 'auto';
+        a.volume = 0.45;
+        list.push(a);
+      }
+      this.voiceEls = list;
+    },
+
+    // 停止并倒回：元数据未就绪时个别浏览器会抛 InvalidStateError，兜住
+    voiceRewind(a) {
+      try { a.pause(); } catch (e) { /* ignore */ }
+      try { a.currentTime = 0; } catch (e) { /* 尚未 readyState>=1，等下次播放 */ }
+    },
+
+    // 受伤语音：随机挑一条，绝不与上一条重叠（先停再播），120ms 冷却防叠噪音
+    voiceHurt() {
+      if (this.muted) return;
+      this.voiceInit();
+      if (!this.voiceEls) return;
+      const now = Date.now();
+      if (now - this.voiceAt < 120) return;
+      this.voiceAt = now;
+
+      const n = this.voiceEls.length;
+      let i = (Math.random() * n) | 0;
+      if (n > 1 && this.voiceEls[i] === this.voiceLast) i = (i + 1) % n; // 避开上一条
+      const el = this.voiceEls[i];
+
+      // 先掐掉其余正在播的，再重播选中的这条 —— 任何时候最多一路语音
+      for (const a of this.voiceEls) {
+        if (a !== el && !a.paused) this.voiceRewind(a);
+      }
+      this.voiceRewind(el);
+      this.voiceLast = el;
+      const p = el.play();
+      if (p && p.catch) p.catch(() => { /* 自动播放策略拦截时静默失败 */ });
+    },
+
+    // 静音时立刻掐断正在播的语音
+    voiceStop() {
+      if (!this.voiceEls) return;
+      for (const a of this.voiceEls) {
+        if (!a.paused) this.voiceRewind(a);
+      }
+    },
 
     init() {
       if (this.ctx) {
@@ -314,6 +401,38 @@
       });
     },
   };
+
+  /* ------------------------------ 阵亡 / 过关语音 ------------------------------ */
+  // 两条整段台词（角色 c010 日配），各自独立，不与上面 SFX 的 WebAudio 链路共用
+  const voiceDie = new Audio('assets/voice/c010_Die_1.wav');
+  const voiceWin = new Audio('assets/voice/c010_Win_1.wav');
+  voiceDie.preload = 'auto';
+  voiceWin.preload = 'auto';
+  voiceDie.volume = 0.5;
+  voiceWin.volume = 0.5;
+
+  // 静音开关对 HTMLAudioElement 无效，所以播放/停止都得自己判 SFX.muted
+  function stopVoices() {
+    const list = [voiceDie, voiceWin];
+    for (let i = 0; i < list.length; i++) {
+      const el = list[i];
+      if (el && !el.paused) { el.pause(); el.currentTime = 0; }
+    }
+  }
+
+  let voiceDieUsed = false;   // endGame 可能被残留 tick 再调一次，防重复播放
+
+  function playVoice(el) {
+    if (!el) return;
+    if (SFX.muted) return;
+    if (SFX.voiceStop) SFX.voiceStop();   // 别和受伤语音叠在一起
+    stopVoices();
+    try {
+      el.currentTime = 0;
+      const p = el.play();
+      if (p && p.catch) p.catch(() => { /* 自动播放策略拦截时静默失败 */ });
+    } catch (e) { /* ignore */ }
+  }
 
   /* ------------------------------ 背景数据 ------------------------------ */
   const stars = [];
@@ -566,16 +685,28 @@
   gameEl.addEventListener('mousemove', (e) => moveAim(e.clientX, e.clientY));
 
   gameEl.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
     if (G.state !== 'playing') return;
+    if (e.button === 2) {
+      e.preventDefault();
+      // 右键 = 切换掩体：进掩体后一直待着（松手不退出），再点一次才出来
+      if (G.inCover) exitCover();
+      else enterCover();
+      return;
+    }
+    if (e.button !== 0) return;
     e.preventDefault();
+    // 左键 = 出掩体射击
+    if (G.inCover) exitCover();
     G.firing = true;
     tryFire(0);
   });
 
-  window.addEventListener('mouseup', () => { G.firing = false; });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0) G.firing = false;
+  });
   window.addEventListener('blur', () => {
     G.firing = false;
+    exitCover();
     if (G.state === 'playing') togglePause();
   });
 
@@ -625,15 +756,18 @@
     for (let i = 0; i < pips.length; i++) {
       pips[i].classList.toggle('on', i < G.ammo);
     }
-    const meter = $('reload-meter');
-    meter.classList.toggle('show', G.reloading);
-    if (!G.reloading) $('reload-meter-fill').style.transform = 'scaleX(0)';
+    crossEl.classList.toggle('reloading', G.reloading);
+    // 换弹中进度由 updateReload 每帧驱动，这里只处理结束后复位
+    if (!G.reloading) crossEl.style.setProperty('--rd', '100.53');
     const hint = $('reload-hint');
     if (G.reloading) {
-      hint.textContent = '换弹中…';
+      hint.textContent = G.inCover ? '掩体换弹中…' : '换弹中…';
       hint.classList.add('show');
     } else if (G.ammo === 0) {
       hint.textContent = 'R 换弹';
+      hint.classList.add('show');
+    } else if (G.inCover) {
+      hint.textContent = '掩体中';
       hint.classList.add('show');
     } else {
       hint.classList.remove('show');
@@ -662,6 +796,15 @@
     charKickEl.classList.remove('kick');
     void charKickEl.offsetWidth;
     charKickEl.classList.add('kick');
+  }
+
+  // 受击抖动：独立层重触发（与 kickCharacter 同一写法）。
+  // 单独一层 → 受伤时即使正在换弹/连发，也不会互相打断动画。
+  function hurtCharacter() {
+    if (!charHurtEl) return;
+    charHurtEl.classList.remove('hurt');
+    void charHurtEl.offsetWidth;
+    charHurtEl.classList.add('hurt');
   }
 
   function showHitmark() {
@@ -702,7 +845,7 @@
       seed: Math.random() * 100,
       bobPx: 0,
       flash: 0,
-      atkT: def.cd * 0.6 + Math.random() * 0.5,
+      atkT: (def.cd * 0.6 + Math.random() * 0.5) * fireGapMul(G.wave),
       spawnFade: 0,
       sway: (Math.random() - 0.5) * 0.3,
     });
@@ -717,12 +860,13 @@
 
       if (e.z > e.def.range) {
         e.z = Math.max(e.def.range, e.z - e.def.speed * speedMul * dt);
-      } else {
-        e.atkT -= dt;
-        if (e.atkT <= 0) {
-          e.atkT = e.def.cd;
-          enemyAttack(e);
-        }
+      }
+
+      // 任何距离都能开火；远处只是更难打中掩体后的玩家（见 enemyAttack）
+      e.atkT -= dt;
+      if (e.atkT <= 0) {
+        e.atkT = e.def.cd * fireGapMul(G.wave); // 波次越早，射击间隔越长（射速更慢）
+        enemyAttack(e);
       }
 
       e.x += Math.sin(G.time * 0.9 + e.seed) * e.sway * dt;
@@ -736,16 +880,80 @@
     const hPx = (e.def.h * FOCAL) / e.z;
     const fx = projX(e.x, e.z);
     const fy = projY(e.z) - hPx * 0.55;
+    const blocked = coverBlocks();
+
+    // 距离越远越不准、也越不疼：贴脸 100%，出生点约 20% 命中 / 50% 伤害
+    // 波次难度系数只缩放"攻击性"，并给命中率留 ACC_FLOOR 下限
+    const d = waveDiff(G.wave);
+    const near = e.def.range + 1.5;
+    const prox = clamp(1 - (e.z - near) / (SPAWN_Z - near), 0, 1);
+    const acc = Math.max(ACC_FLOOR, (0.2 + 0.8 * prox) * d);
+    const hitPlayer = !blocked && Math.random() < acc;
+
+    // 躲在掩体后：挡板替玩家挨打，人绝对安全，伤害转嫁给掩体
+    // 但打掩体也不是必中——用和打玩家同一套 acc（所以 waveDiff / ACC_FLOOR 自动生效）
+    if (blocked) {
+      if (Math.random() >= acc) {
+        // 打偏：弹道贴着掩体顶沿上方飞过去，不扣掩体血、不震屏、不出火花
+        const missX = W / 2 + (Math.random() < 0.5 ? -1 : 1) * (170 + Math.random() * 210);
+        G.tracers.push({
+          x1: fx, y1: fy,
+          x2: missX, y2: COVER_TOP_Y - 20 - Math.random() * 60,
+          life: 0.3, max: 0.3,
+          color: '#ffb020',
+          w: 2.2,
+        });
+        SFX.zap();
+        return;
+      }
+      const hitX = W / 2 + (Math.random() - 0.5) * 190;
+      G.tracers.push({
+        x1: fx, y1: fy,
+        x2: hitX, y2: COVER_TOP_Y + Math.random() * 26,
+        life: 0.3, max: 0.3,
+        color: '#ffb020',
+        w: 2.6,
+      });
+      SFX.zap();
+      coverSparkCss(hitX);
+      G.shake = Math.max(G.shake, 3);
+      damageCover(Math.max(1, Math.round(e.def.dmg * (0.5 + 0.5 * prox) * d)));
+      return;
+    }
+
+    // 打中玩家 → 弹道收在准星附近；打偏 → 从身侧擦过去
+    const hitX = hitPlayer
+      ? W / 2 + (Math.random() - 0.5) * 90
+      : W / 2 + (Math.random() < 0.5 ? -1 : 1) * (210 + Math.random() * 190);
 
     G.tracers.push({
       x1: fx, y1: fy,
-      x2: W / 2 + (Math.random() - 0.5) * 260,
-      y2: H - 30,
-      life: 0.3, max: 0.3, color: '#ff4d6d', w: 2.6,
+      x2: hitX, y2: H - 30,
+      life: 0.3, max: 0.3,
+      color: '#ff4d6d',
+      w: 2.6,
     });
 
     SFX.zap();
-    damagePlayer(e.def.dmg);
+    if (!hitPlayer) return;
+    damagePlayer(Math.max(1, Math.round(e.def.dmg * (0.5 + 0.5 * prox) * d)));
+  }
+
+  // 掩体中弹闪光（画在掩体 DOM 上，不会被 canvas 图层盖住）
+  let coverSparkT = 0;
+  function coverSparkCss(screenX) {
+    // 火花只落在地面上能看到的那层挡板上，不跟着隐藏的前层走
+    const cr = coverEl.getBoundingClientRect();
+    const gr = gameEl.getBoundingClientRect();
+    if (!cr.width) return;
+    const localPx = ((screenX / W) * gr.width) - (cr.left - gr.left);
+    const pct = clamp((localPx / cr.width) * 100, 6, 94);
+    coverEl.style.setProperty('--hx', pct.toFixed(2) + '%');
+    coverEl.classList.remove('hit');
+    void coverEl.offsetWidth;
+    coverEl.classList.add('hit');
+    clearTimeout(coverSparkT);
+    coverSparkT = setTimeout(() => coverEl.classList.remove('hit'), 300);
   }
 
   function damagePlayer(dmg) {
@@ -753,9 +961,109 @@
     G.hp = Math.max(0, G.hp - dmg);
     G.shake = Math.max(G.shake, 8);
     hurtFlash();
+    hurtCharacter();
     SFX.hurt();
+    SFX.voiceHurt();
     updateHud();
     if (G.hp <= 0) endGame();
+  }
+
+  /* ------------------------------ 掩体 ------------------------------ */
+  function enterCover() {
+    if (G.state !== 'playing' || G.inCover) return;
+    if (!G.coverAlive) return;
+    G.inCover = true;
+    G.firing = false;
+    charEl.classList.add('in-cover');
+    gameEl.classList.add('in-cover');
+    SFX.click(520, 0.10, 0.06);
+    updateAmmo();
+  }
+
+  function exitCover() {
+    if (!G.inCover) return;
+    G.inCover = false;
+    charEl.classList.remove('in-cover');
+    gameEl.classList.remove('in-cover');
+    updateAmmo();
+  }
+
+  // 躲在掩体后就是无敌：敌人伤害全部转移到掩体上
+  function coverBlocks() {
+    return G.inCover && G.coverAlive;
+  }
+
+  // 残血阈值：血量 ≤ 10% 时掩体外观整体崩坏（血条已移除，此处只管视觉）
+  const COVER_CRITICAL_RATIO = 0.10;
+
+  // 掩体状态刷新：驱动 --dmg 渐进裂缝 + ≤10% 时的破碎外观
+  // 注：函数名沿用旧名，force 参数为兼容旧调用点保留（血条已删，不再需要它）
+  function updateCoverBar(force) { // eslint-disable-line no-unused-vars
+    const ratio = G.coverAlive ? clamp(G.coverHp / COVER_MAX_HP, 0, 1) : 0;
+    // 存活且残血 → 破碎外观；回满 / 已被摧毁 → 撤回（.destroyed 才是摧毁态）
+    coverEl.classList.toggle('critical', G.coverAlive && ratio <= COVER_CRITICAL_RATIO);
+    for (const el of [coverEl, coverFrontEl].filter(Boolean)) {
+      el.style.setProperty('--dmg', ((1 - ratio) * 0.92).toFixed(3));
+    }
+  }
+
+  function damageCover(dmg) {
+    if (!G.coverAlive) return;
+    G.coverHp = Math.max(0, G.coverHp - dmg);
+    updateCoverBar();
+    if (G.coverHp <= 0) breakCover();
+  }
+
+  function breakCover() {
+    if (!G.coverAlive) return;
+    G.coverAlive = false;
+    G.inCover = false;
+    charEl.classList.remove('in-cover');
+    gameEl.classList.remove('in-cover');
+    coverEl.classList.add('destroyed');
+    if (coverFrontEl) coverFrontEl.classList.add('destroyed');
+    // 摧毁态用 .destroyed，必须撤掉残血破碎外观，两者不能同时存在
+    coverEl.classList.remove('critical');
+    updateAmmo();
+
+    // 坍塌扬尘
+    const gr = gameEl.getBoundingClientRect();
+    const cr = coverEl.getBoundingClientRect();
+    const cx = ((cr.left - gr.left) + cr.width / 2) / gr.width * W;
+    const cy = ((cr.top - gr.top) + cr.height * 0.35) / gr.height * H;
+    for (let i = 0; i < 46; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 40 + Math.random() * 320;
+      G.particles.push({
+        x: cx + (Math.random() - 0.5) * cr.width / gr.width * W,
+        y: cy + (Math.random() - 0.5) * cr.height / gr.height * H * 0.7,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 90,
+        life: 0.5 + Math.random() * 0.7,
+        max: 1.2,
+        size: 2 + Math.random() * 6,
+        color: Math.random() < 0.5 ? '#8b98a8' : '#5b6673',
+        grav: 420,
+      });
+    }
+    G.shake = Math.max(G.shake, 16);
+    addText(W / 2, COVER_TOP_Y - 40, '掩体被摧毁', '#ff7d92', 26);
+    SFX.zap();
+  }
+
+  // 掩体重铸：波次间隙把挡板补满，被打塌的也重新立起来
+  function restoreCover() {
+    G.coverHp = COVER_MAX_HP;
+    G.coverAlive = true;
+    coverEl.classList.remove('destroyed', 'hit', 'critical');
+    if (coverFrontEl) coverFrontEl.classList.remove('destroyed', 'hit');
+    updateCoverBar(true);
+    if (G.inCover) {
+      G.inCover = false;
+      charEl.classList.remove('in-cover');
+      gameEl.classList.remove('in-cover');
+      updateAmmo();
+    }
   }
 
   function killEnemy(e) {
@@ -808,6 +1116,7 @@
     G.fireCd -= dt;
     if (G.state !== 'playing') return;
     if (!G.firing) return;
+    if (G.inCover) return;      // 躲在掩体后不能开火，必须先探头
     if (G.reloading) return;
     if (G.ammo <= 0) { startReload(); return; }
     if (G.fireCd > 0) return;
@@ -879,20 +1188,34 @@
     G.reloading = true;
     G.reloadT = RELOAD_TIME;
     charEl.classList.add('reloading');
+    // 换弹即自动缩回掩体：换弹有 1.2 秒定身，自动进掩体把这段空档变成安全期
+    if (!G.inCover) enterCover();
     SFX.reloadStart();
     setTimeout(() => { if (G.reloading) SFX.click(480, 0.1, 0.06); }, 330);   // 弹匣脱出
     setTimeout(() => { if (G.reloading) SFX.click(1200, 0.13, 0.07); }, 830); // 弹匣拍入
     updateHud();
   }
 
+  // 波次间隙补满弹匣：直接打断换弹并填满，不播换弹动画
+  function refillAmmo() {
+    G.reloading = false;
+    G.reloadT = 0;
+    G.ammo = MAG_SIZE;
+    charEl.classList.remove('reloading');
+    crossEl.style.setProperty('--rd', '100.53');
+    updateAmmo();
+  }
+
   function updateReload(dt) {
     if (!G.reloading) return;
     G.reloadT -= dt;
-    $('reload-meter-fill').style.transform =
-      'scaleX(' + clamp(1 - G.reloadT / RELOAD_TIME, 0, 1) + ')';
+    const CIRC = 100.53; // r=16 的周长，与 style.css 中 stroke-dasharray 对齐
+    const p = clamp(1 - G.reloadT / RELOAD_TIME, 0, 1);
+    crossEl.style.setProperty('--rd', (CIRC * (1 - p)).toFixed(2));
     if (G.reloadT <= 0) {
       G.reloading = false;
       G.ammo = MAG_SIZE;
+      crossEl.style.setProperty('--rd', '100.53');
       charEl.classList.remove('reloading');
       SFX.reloadEnd();
       updateHud();
@@ -918,10 +1241,11 @@
     }
   }
 
-  function addText(x, y, text, color, size) {
+  function addText(x, y, text, color, size, delay) {
     G.texts.push({
       x, y, text, color, size: size || 18,
       vy: -58, life: 0.75, max: 0.75,
+      delay: delay || 0,   // 延迟出现，用来让多条提示错开显示
     });
   }
 
@@ -940,6 +1264,7 @@
   function updateTexts(dt) {
     for (let i = G.texts.length - 1; i >= 0; i--) {
       const t = G.texts[i];
+      if (t.delay > 0) { t.delay -= dt; continue; }   // 未到出场时间：不动也不衰减
       t.life -= dt;
       if (t.life <= 0) { G.texts.splice(i, 1); continue; }
       t.y += t.vy * dt;
@@ -984,8 +1309,18 @@
       } else if (G.enemies.length === 0) {
         G.inWave = false;
         G.waveDelay = 2.6;
-        G.hp = Math.min(MAX_HP, G.hp + 6);
+        // 波次间隙：玩家与掩体一起补满，掩体若已摧毁则重铸；弹匣也补满
+        G.hp = MAX_HP;
+        restoreCover();
+        refillAmmo();
         updateHud();
+        // 每 5 关（精英波）念一次胜利台词；这条台词约 10 秒，比 2.6 秒间隙长，
+        // 每关都放会盖住下一波枪声，所以只在小节点放
+        if (G.wave % 5 === 0) playVoice(voiceWin);
+        // 三条提示错开出场，避免叠成一坨看不清
+        addText(W / 2, 268, '生命 100', '#7dffb0', 20, 0);
+        addText(W / 2, 300, '弹匣 ' + MAG_SIZE + '/' + MAG_SIZE, '#ffd166', 20, 0.28);
+        addText(W / 2, 332, '掩体重铸', '#22d3ee', 20, 0.56);
       }
     } else {
       G.waveDelay -= dt;
@@ -996,6 +1331,8 @@
   /* ------------------------------ 流程 ------------------------------ */
   function startGame() {
     SFX.init();
+    voiceDieUsed = false;   // 新一局重新允许阵亡语音
+    stopVoices();           // 上一局若还在念阵亡台词，直接掐断
 
     G.state = 'playing';
     G.hp = MAX_HP;
@@ -1023,6 +1360,15 @@
     G.waveDelay = 0.7;
 
     charEl.classList.remove('reloading');
+    G.inCover = false;
+    charEl.classList.remove('in-cover');
+    gameEl.classList.remove('in-cover');
+    // 掩体每局重铸：满血、可见、裂缝清零
+    G.coverHp = COVER_MAX_HP;
+    G.coverAlive = true;
+    coverEl.classList.remove('destroyed', 'hit', 'critical');
+    if (coverFrontEl) coverFrontEl.classList.remove('destroyed', 'hit');
+    updateCoverBar(true);
     hurtEl.style.opacity = 0;
     gameEl.classList.remove('danger', 'paused');
 
@@ -1034,6 +1380,7 @@
     if (G.state === 'playing') {
       G.state = 'paused';
       G.firing = false;
+      exitCover();
       gameEl.classList.add('paused');
       showScreen('pause-screen');
     } else if (G.state === 'paused') {
@@ -1047,8 +1394,9 @@
     G.state = 'over';
     G.firing = false;
     G.reloading = false;
-    charEl.classList.remove('reloading');
-    gameEl.classList.remove('paused');
+    G.inCover = false;
+    charEl.classList.remove('reloading', 'in-cover');
+    gameEl.classList.remove('paused', 'in-cover');
     G.best = Math.max(G.best, G.score);
 
     try { localStorage.setItem('rapi-best', String(G.best)); } catch (e) { /* ignore */ }
@@ -1062,6 +1410,12 @@
     updateHud();
     showScreen('over-screen');
     SFX.over();
+
+    // 阵亡语音：endGame() 可能被残留 tick 再次调用，用一次性开关挡住
+    if (!voiceDieUsed) {
+      voiceDieUsed = true;
+      playVoice(voiceDie);
+    }
   }
 
   /* ------------------------------ 绘制 ------------------------------ */
@@ -1393,6 +1747,7 @@
     ctx.textBaseline = 'middle';
     for (let i = 0; i < G.texts.length; i++) {
       const t = G.texts[i];
+      if (t.delay > 0) continue;   // 延迟出场：这一帧还不画
       const a = clamp(t.life / t.max, 0, 1);
       ctx.globalAlpha = a;
       ctx.font = '700 ' + t.size + 'px "Cascadia Mono", Consolas, monospace';
@@ -1499,10 +1854,11 @@
     b.textContent = SFX.muted ? 'SND OFF' : 'SND ON';
     b.classList.toggle('muted', SFX.muted);
     if (!SFX.muted) { SFX.init(); SFX.click(1200, 0.1, 0.05); }
+    else { SFX.voiceStop(); stopVoices(); } // 受伤语音 + 阵亡/过关语音都要手动掐断
   });
 
   // 首次进入游戏时解锁音频
-  document.addEventListener('pointerdown', () => SFX.init(), { once: true });
+  document.addEventListener('pointerdown', () => { SFX.init(); SFX.voiceInit(); }, { once: true });
 
   // 调试句柄：index.html?debug 时暴露内部状态
   if (/[?&]debug/.test(location.search)) window.G = G;

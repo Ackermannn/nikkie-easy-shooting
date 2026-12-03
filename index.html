@@ -11,12 +11,33 @@
   <canvas id="scene" width="1280" height="720"></canvas>
 
   <div id="character" aria-hidden="true">
-    <div id="char-kick">
-      <div id="char-breathe">
-        <img class="pose-back" src="assets/rapi_aim.png?v=3" alt="" draggable="false">
-        <img class="pose-reload" src="assets/rapi_reload.png?v=3" alt="" draggable="false">
+    <div id="char-duck">
+      <div id="char-kick">
+        <!-- 受击专用层：独立于 kick / reload / breathe 三层，
+             受伤只抖这一层，不会打断开火后坐、换弹动作或待机呼吸 -->
+        <div id="char-hurt">
+          <!-- 换弹专用层：和开火的 kick、待机的 breathe 分开，动画互不打架 -->
+          <div id="char-reload">
+            <div id="char-breathe">
+              <img class="pose-back" src="assets/rapi_aim.png?v=3" alt="" draggable="false">
+              <img class="pose-reload" src="assets/rapi_reload.png?v=3" alt="" draggable="false">
+            </div>
+          </div>
+        </div>
+        <!-- 抛壳：弹匣脱出瞬间飞出的黄铜弹壳 -->
+        <div class="shells" id="shells" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
       </div>
     </div>
+  </div>
+
+  <!-- 掩体只有一层：在主角之后、敌人之前，挡住敌人下半身但永不遮挡主角 -->
+  <div class="cover" id="cover">
+    <i class="cover-face"></i>
+    <i class="cover-panels"></i>
+    <i class="cover-stripe"></i>
+    <i class="cover-bolts"></i>
+    <i class="cover-glow"></i>
+    <i class="cover-damage"></i>
   </div>
 
   <div id="vignette"></div>
@@ -49,13 +70,17 @@
     </div>
 
     <div class="hud-corner br">
-      <div class="reload-meter" id="reload-meter"><i id="reload-meter-fill"></i></div>
       <div class="ammo-pips" id="ammo-pips"></div>
       <div class="reload-hint" id="reload-hint">R 换弹</div>
     </div>
   </div>
 
   <div id="crosshair">
+    <!-- 换弹进度环：跟随准星，由 game.js 设置 --rd（0..100.53） -->
+    <svg class="ch-reload" viewBox="0 0 40 40" aria-hidden="true">
+      <circle class="ch-reload-track" cx="20" cy="20" r="16"></circle>
+      <circle class="ch-reload-arc" cx="20" cy="20" r="16"></circle>
+    </svg>
     <i class="ch-ring"></i>
     <i class="ch-dot"></i>
     <i class="ch-tick t"></i>
@@ -73,9 +98,11 @@
       <h1>RAPI<i>//</i><b>火线</b></h1>
       <p class="sub">防线只剩你一个人，它们正从废墟深处逼近。</p>
       <div class="controls">
-        <div><kbd>左键</kbd><span>开火</span></div>
+        <div><kbd>左键</kbd><span>开火 / 出掩体射击</span></div>
+        <div><kbd>右键</kbd><span>切换掩体</span></div>
         <div><kbd>R</kbd><span>换弹</span></div>
-        <div><kbd>ESC</kbd><span>暂停</span></div>
+        <div><kbd>ESC / P</kbd><span>暂停</span></div>
+        <div><kbd>鼠标</kbd><span>拖动瞄准</span></div>
       </div>
       <button id="start-btn" class="cta" type="button">开始作战</button>
       <p class="hint">建议全屏 · 拖动鼠标瞄准</p>

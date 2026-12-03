@@ -37,6 +37,7 @@ body {
   width: min(100vw, 177.7778vh);
   height: min(100vh, 56.25vw);
   font-size: calc(min(100vw, 177.7778vh) / 80);
+  --cover-h: 11.4em; /* 出掩体射击：胸口高挡板（= 原先躲藏时的高度） */
   overflow: hidden;
   background: #05070c;
   cursor: none;
@@ -45,6 +46,11 @@ body {
 }
 
 #game.in-menu { cursor: default; }
+
+/* 躲进掩体：挡板升到高过角色头顶（与 #game 上的默认值构成掩体高度的唯一真源）。
+   角色顶边约 20.71em，挡板顶沿 = --cover-h − 0.36em，取 22.4em → 顶沿 22.04em，
+   高出头顶约 1.3em。（角色 z-index:3 仍在挡板之上，所以是"围住"而非"遮住"人物） */
+#game.in-cover { --cover-h: 22.4em; }
 
 #scene {
   position: absolute;
@@ -67,7 +73,7 @@ body {
   will-change: transform;
 }
 
-#char-kick { transform-origin: 50% 92%; }
+#char-kick { position: relative; transform-origin: 50% 92%; }
 #char-breathe { position: relative; transform-origin: 50% 92%; animation: breathe 5.6s ease-in-out infinite; }
 
 #character img {
@@ -89,19 +95,417 @@ body {
   100% { transform: translateY(0) rotate(0deg) scale(1); }
 }
 
-/* 换弹时切换为正面蹲姿（cover 立绘，动画暂不启用） */
+/* 换弹 / 躲掩体时切换为跪姿立绘（rapi_reload.png）
+   跪姿图 752×875，站立图 752×1283：按 100% 宽显示时跪姿图只有站立图 68% 高，
+   看起来就是"人物缩小了"。这里改成按【可见像素高度】对齐，保证换成跪姿时不变小。
+   实测 alpha 包围盒（去透明边）：站立内容高 1267px、跪姿内容高 858px，
+   两者横向内容宽都是 735/736px、上下留白也都是 8px，所以：
+       跪姿宽度 = 1267 / 858 ≈ 147.7%   （≈ 18.3em，站立图高约 21.16em）
+   两图底边都贴 bottom:0，换姿势时头顶齐平、不会上下跳。
+   注意：跪姿是横向展开的姿势，按高度对齐后体宽会比站立图宽约 48% —— 这是
+   "优先保证不缩小"的必然代价（用户明确要求不能变小）。 */
 #character img.pose-reload {
   position: absolute;
   left: 50%;
   bottom: 0;
-  height: 100%;
-  width: auto;
+  width: 147.7%;
+  height: auto;
   transform: translateX(-50%);
   opacity: 0;
 }
 
 #character.reloading img.pose-back { opacity: 0; }
 #character.reloading img.pose-reload { opacity: 1; }
+
+/* 蹲下外壳：躲掩体时整体下沉，与后坐/呼吸动画互不干扰 */
+#char-duck {
+  transform: translateY(0);
+  transition: transform 170ms cubic-bezier(.24, .72, .3, 1);
+  will-change: transform;
+}
+
+/* 躲进掩体：换成换弹那张跪姿立绘（与 .reloading 共用同一条切换规则），
+   尺寸与位置按上面的高度对齐方案保持不变，视觉变化由掩体墙升高 + 换姿势体现 */
+#character.in-cover img.pose-back { opacity: 0; }
+#character.in-cover img.pose-reload { opacity: 1; }
+
+/* ---------- 换弹动作 ----------
+   三层协作，互不打架：
+     #char-kick    → 开火后坐（.kick，120ms）
+     #char-reload  → 换弹身体动作（.reloading，1200ms）
+     .shells i     → 抛壳粒子（.reloading，620ms，四发错开）
+   动作设计：拔弹匣时下压 + 向右倾，弹匣卡在枪身时多压一点，
+   拍入时反向过冲，随后卡榫回弹。全程最大位移 0.19em，很小但节奏明确。 */
+
+#char-reload { transform-origin: 50% 92%; }
+
+#character.reloading #char-reload {
+  animation: reloadBody 1.2s cubic-bezier(.3, .7, .3, 1) both;
+}
+
+@keyframes reloadBody {
+  0%   { transform: translateY(0) rotate(0deg); }
+  16%  { transform: translateY(0.16em) rotate(1.6deg); }   /* 拔弹匣：下压 + 右倾 */
+  30%  { transform: translateY(0.13em) rotate(1.2deg); }
+  40%  { transform: translateY(0.19em) rotate(2.0deg); }   /* 弹匣卡住，多压一点 */
+  56%  { transform: translateY(0.09em) rotate(0.8deg); }
+  66%  { transform: translateY(-0.10em) rotate(-1.0deg); } /* 拍入：反向过冲 */
+  70%  { transform: translateY(0.06em) rotate(0.6deg); }   /* 卡榫回弹 */
+  74%  { transform: translateY(-0.03em) rotate(-0.25deg); }
+  82%  { transform: translateY(0.01em) rotate(0.1deg); }
+  100% { transform: translateY(0) rotate(0deg); }
+}
+
+/* 卡榫抖动：只在弹匣拍入的那一下（约 68%）给一记极短横震，
+   幅度 0.045em，配合音效有"咔哒"的机械感。挂在外层 #char-kick 上，
+   与内层 reloadBody 的位移叠加，互不覆盖。 */
+#character.reloading #char-kick {
+  animation: reloadShake 1.2s linear both;
+}
+
+@keyframes reloadShake {
+  0%, 64%   { transform: translateX(0) scale(1); }
+  67%       { transform: translateX(-0.045em) scale(1.008); }
+  70%       { transform: translateX(0.038em) scale(1.006); }
+  73%       { transform: translateX(-0.022em) scale(1.003); }
+  77%, 100% { transform: translateX(0) scale(1); }
+}
+
+/* ---------- 受击反馈 ----------
+   #char-hurt 是独立的一层（夹在 kick 与 reload 之间），只承接受伤抖动：
+   开火后坐、换弹动作、待机呼吸各自的 transform 都不会被它覆盖，反之亦然。
+   抖动 260ms、横向最大 0.5em —— 是换弹卡榫抖动（0.045em）的 11 倍，
+   因为这是"被打中"的强反馈；配合逐拍衰减回正，读起来是一个人被打得晃了一下。
+   末尾再加一记极短的红色描边闪光（hurtTint），打完精确回到基础青色投影值，
+   动画结束时不会有跳变。 */
+#char-hurt {
+  position: relative;
+  transform-origin: 50% 92%;
+}
+
+#char-hurt.hurt {
+  animation: hurtShake 260ms cubic-bezier(.3, .7, .35, 1);
+}
+
+@keyframes hurtShake {
+  0%   { transform: translate(0, 0); }
+  12%  { transform: translate(-0.5em, 0.12em); }   /* 第一记最大：左甩 + 下压 */
+  26%  { transform: translate(0.42em, 0.16em); }   /* 反甩，压得更深一点 */
+  40%  { transform: translate(-0.3em, 0.1em); }
+  54%  { transform: translate(0.2em, 0.06em); }
+  68%  { transform: translate(-0.11em, 0.03em); }
+  82%  { transform: translate(0.05em, 0.01em); }
+  100% { transform: translate(0, 0); }
+}
+
+/* 红色描边一闪：在原有青色外投影的基础上叠一层红光 + 轻微提亮，
+   0% / 100% 与 #character img 的静态 filter 完全一致，所以起止都无跳变。 */
+#char-hurt.hurt img {
+  animation: hurtTint 260ms linear both;
+}
+
+@keyframes hurtTint {
+  0%   { filter: drop-shadow(0 0 1.4em rgba(34, 211, 238, .10)); }
+  12%  { filter: drop-shadow(0 0 .62em rgba(255, 72, 92, .92))
+                 drop-shadow(0 0 1.4em rgba(34, 211, 238, .10))
+                 brightness(1.12); }
+  45%  { filter: drop-shadow(0 0 .40em rgba(255, 72, 92, .40))
+                 drop-shadow(0 0 1.4em rgba(34, 211, 238, .10)); }
+  100% { filter: drop-shadow(0 0 1.4em rgba(34, 211, 238, .10)); }
+}
+
+/* 抛壳：从枪身抛壳口斜向上飞出再落下，纯 CSS，不占 Canvas 粒子池 */
+.shells {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.shells i {
+  position: absolute;
+  /* 抛壳口位置：跪姿图按 147.7% 宽居中放大，图上枪身机匣约在图像横向 45% 处，
+     换算到容器坐标约 50%（见 .pose-reload 的换算注释） */
+  left: 50%;
+  top: 50%;
+  width: .34em;
+  height: .72em;
+  border-radius: .1em .1em .16em .16em;
+  background: linear-gradient(180deg, #f6d98a, #c99b3f 55%, #8a6522);
+  box-shadow: 0 0 .3em rgba(255, 200, 90, .55),
+              inset 0 -0.14em 0 rgba(120, 82, 24, .85);
+  opacity: 0;
+  transform: translate(0, 0) rotate(0deg) scale(.7);
+}
+
+#character.reloading .shells i {
+  animation: shellFly 620ms cubic-bezier(.25, .6, .35, 1) forwards;
+}
+#character.reloading .shells i:nth-child(1) { animation-delay: .22s; }
+#character.reloading .shells i:nth-child(2) { animation-delay: .32s; }
+#character.reloading .shells i:nth-child(3) { animation-delay: .42s; }
+#character.reloading .shells i:nth-child(4) { animation-delay: .52s; }
+
+@keyframes shellFly {
+  0%   { opacity: 0; transform: translate(0, 0) rotate(0deg) scale(.7); }
+  12%  { opacity: 1; }
+  30%  { transform: translate(.55em, -1.15em) rotate(150deg) scale(1); }
+  100% { opacity: 0; transform: translate(1.95em, 2.25em) rotate(430deg) scale(.95); }
+}
+
+/* ---------- 掩体 ---------- */
+/* 舞台 80em × 45em（1em = 屏宽/80）。立绘 12.4em 宽、752×1283 → 约 21.16em 高，
+   bottom:-1%（−0.45em）→ 头顶约 20.71em。掩体高度只由 #game 上的 --cover-h 决定：
+   · 出掩体射击时 --cover-h 为 11.4em，bottom:-0.8%（−0.36em）→ 挡板顶沿 11.04em，
+     露出上半身（约髋部以上），这就是用户要的"射击时就是原躲藏高度"。
+   · 躲进掩体时 --cover-h 为 22.4em → 挡板顶沿 22.04em，
+     高过角色头顶 20.71em 约 1.3em，整个人被挡板围住。 */
+.cover {
+  position: absolute;
+  left: 50%;
+  bottom: -0.8%;
+  width: 22.4em;
+  height: var(--cover-h);
+  overflow: hidden; /* 纹理层跟随 --cover-h，这里只兜住超出圆角/斜边的杂边 */
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 2; /* 在主角之后 → 挡在主角与敌人之间，遮住敌人的下半身 */
+  filter: drop-shadow(0 0.55em 1.4em rgba(0, 0, 0, .6));
+  transition: height .19s cubic-bezier(.24,.72,.3,1), opacity .22s ease-out;
+}
+
+/* 前层已移除：掩体只保留 .cover 一层（z-index: 2），永远在主角之后、敌人之前 */
+
+.cover i {
+  position: absolute;
+  display: block;
+  inset: 0;
+}
+
+/* 纹理墙板：跟随 --cover-h 撑满整面墙（出掩体 11.4em / 躲藏 22.4em），
+   纹理按墙面比例拉伸，渐变 / 缝线 / 铆钉都贴在墙内，不会出现"只有下半截有纹理"的空壳。
+   top:auto 必须显式写，否则会与 .cover i 的 inset:0 冲突（top+bottom+height 过约束）。 */
+.cover-face,
+.cover-panels,
+.cover-bolts,
+.cover-glow,
+.cover i.cover-damage {
+  top: auto;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--cover-h);
+  transition: height .19s cubic-bezier(.24,.72,.3,1);
+}
+
+/* 顶面：给挡板一点厚度，倒梯形制造俯视角 */
+.cover::before {
+  content: '';
+  position: absolute;
+  left: 1.9%;
+  right: 1.9%;
+  top: 0;
+  height: 0.9em;
+  z-index: 1;
+  clip-path: polygon(0 100%, 2.2% 0, 97.8% 0, 100% 100%);
+  background: linear-gradient(180deg, #6b7686 0%, #55606f 55%, #414b59 100%);
+}
+
+/* 主体：正面挡板 */
+.cover-face {
+  clip-path: polygon(1.9% 0, 98.1% 0, 100% 100%, 0 100%);
+  background:
+    radial-gradient(ellipse 60% 42% at 50% 6%, rgba(150, 180, 210, .18), transparent 72%),
+    linear-gradient(180deg, #4d5766 0%, #3a4350 22%, #2a313c 58%, #1b2028 100%);
+  box-shadow: inset 0 0.13em 0 rgba(190, 214, 238, .34);
+}
+
+/* 钢板拼接缝 + 上半部受光、下半部压暗 */
+.cover-panels {
+  clip-path: polygon(1.9% 0, 98.1% 0, 100% 100%, 0 100%);
+  background:
+    repeating-linear-gradient(90deg,
+      rgba(0, 0, 0, 0) 0 4.35em,
+      rgba(0, 0, 0, .42) 4.35em 4.5em,
+      rgba(255, 255, 255, .07) 4.5em 4.58em),
+    repeating-linear-gradient(180deg,
+      rgba(0, 0, 0, 0) 0 5.6em,
+      rgba(0, 0, 0, .3) 5.6em 5.72em),
+    linear-gradient(180deg, rgba(255, 255, 255, .07) 0%, rgba(0, 0, 0, .26) 52%, rgba(0, 0, 0, .5) 100%);
+}
+
+/* 顶部黄黑警戒条 */
+.cover-stripe {
+  clip-path: polygon(1.9% 0, 98.1% 0, 97.9% 1.5em, 2.1% 1.5em);
+  background: repeating-linear-gradient(135deg,
+    #f0a81e 0 0.8em,
+    #14181f 0.8em 1.6em);
+  opacity: .94;
+  box-shadow: inset 0 -0.12em 0 rgba(0, 0, 0, .5);
+}
+
+/* 四角螺栓：y 用百分比（层高 = 当前墙面高），墙升到 22.4em 时上下两颗不会挤在一起 */
+.cover-bolts {
+  background:
+    radial-gradient(circle 0.21em at 1.5em 15%, rgba(206, 224, 242, .62) 0 46%, rgba(0, 0, 0, .55) 58%, transparent 68%),
+    radial-gradient(circle 0.21em at 20.9em 15%, rgba(206, 224, 242, .62) 0 46%, rgba(0, 0, 0, .55) 58%, transparent 68%),
+    radial-gradient(circle 0.21em at 2.2em 97%, rgba(206, 224, 242, .5) 0 46%, rgba(0, 0, 0, .55) 58%, transparent 68%),
+    radial-gradient(circle 0.21em at 20.2em 97%, rgba(206, 224, 242, .5) 0 46%, rgba(0, 0, 0, .55) 58%, transparent 68%);
+}
+
+/* 被弹着点磨出的白痕 + 顶沿冷光 + 接地暗影
+   白痕 y 改成百分比（= 层高比），墙升降时弹痕跟着墙面走，不会卡在下半截 */
+.cover-glow {
+  clip-path: polygon(1.9% 0, 98.1% 0, 100% 100%, 0 100%);
+  background:
+    radial-gradient(circle 0.3em at 7.4em 36%, rgba(210, 228, 246, .5), transparent 70%),
+    radial-gradient(circle 0.24em at 13.9em 57%, rgba(210, 228, 246, .38), transparent 70%),
+    radial-gradient(circle 0.34em at 10.6em 77%, rgba(210, 228, 246, .3), transparent 70%),
+    linear-gradient(180deg, rgba(34, 211, 238, .42) 0, rgba(34, 211, 238, 0) 0.3em),
+    linear-gradient(0deg, rgba(0, 0, 0, .6) 0, rgba(0, 0, 0, 0) 2.4em);
+}
+
+/* 躲在掩体后：整体压暗，让"安全"有反馈 */
+#game.in-cover .cover { filter: drop-shadow(0 0.55em 1.4em rgba(0, 0, 0, .6)) brightness(.82) saturate(.85); }
+
+/* 中弹火花：canvas 粒子在掩体下层会被挡住，所以弹着闪光用 DOM 画在掩体自己身上 */
+.cover::after {
+  content: '';
+  position: absolute;
+  top: -0.14em;
+  left: var(--hx, 50%);
+  width: 2.6em;
+  height: 2.6em;
+  margin-left: -1.3em;
+  margin-top: -0.3em;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(circle 0.30em at 50% 46%, #fffbe8 0 40%, rgba(255, 196, 64, .95) 52%, rgba(255, 138, 32, .5) 74%, transparent 100%),
+    repeating-conic-gradient(from 0deg at 50% 46%,
+      rgba(255, 226, 150, .9) 0 3deg,
+      transparent 3deg 26deg);
+  filter: blur(.4px) drop-shadow(0 0 .5em rgba(255, 176, 32, .85));
+}
+
+.cover.hit::after { animation: coverSpark 260ms ease-out; }
+
+@keyframes coverSpark {
+  0%   { opacity: 1; transform: scale(.35) rotate(0deg); }
+  55%  { opacity: .85; transform: scale(1) rotate(14deg); }
+  100% { opacity: 0; transform: scale(1.25) rotate(22deg); }
+}
+
+/* 掩体受损：裂缝与整体偏红随血量推进 */
+.cover i.cover-damage {
+  opacity: var(--dmg, 0);
+  background:
+    linear-gradient(72deg, transparent 46.4%, rgba(0, 0, 0, .82) 47%, rgba(0, 0, 0, .82) 47.6%, transparent 48.2%),
+    linear-gradient(104deg, transparent 61%, rgba(0, 0, 0, .7) 61.5%, rgba(0, 0, 0, .7) 62.1%, transparent 62.7%),
+    linear-gradient(58deg, transparent 27%, rgba(0, 0, 0, .62) 27.5%, rgba(0, 0, 0, .62) 28.1%, transparent 28.7%),
+    radial-gradient(ellipse 34% 40% at 36% 62%, rgba(255, 120, 40, .30), transparent 72%),
+    radial-gradient(ellipse 30% 36% at 68% 44%, rgba(255, 90, 30, .24), transparent 74%);
+  clip-path: polygon(1.9% 0, 98.1% 0, 100% 100%, 0 100%);
+}
+
+/* 掩体被摧毁 */
+.cover.destroyed {
+  opacity: 0;
+  transform: translateX(-50%) translateY(2.2em) scaleY(.72);
+  transition: opacity .5s ease-in, transform .5s ease-in;
+}
+
+/* =========================================================
+   残血破碎态：血量 ≤ 10% 时的质变外观（纯 CSS，无图片）
+   槽位：与 .destroyed 互斥（JS 保证不同时存在）
+   选择器全部带 #game 前缀以稳压 #game.in-cover .cover
+   ========================================================= */
+
+/* 整体压暗去饱和 + 锯齿边缘的余烬外发光。
+   filter 用 chain：先压暗去饱和，再叠黑影与橙红余烬，避免余烬被 brightness 吃掉。
+   躲藏时的 #game.in-cover .cover（1,2,0）会覆盖 filter，
+   所以必须列出 (1,3,0) 的 #game .cover.critical 与 (1,4,0) 的躲藏版，两者都稳压。 */
+#game .cover.critical,
+#game.in-cover .cover.critical {
+  filter:
+    brightness(.72) saturate(.6)
+    drop-shadow(0 .55em 1.4em rgba(0, 0, 0, .6))
+    drop-shadow(0 0 .42em rgba(255, 90, 40, .3));
+}
+
+/* 统一的残缺轮廓：把墙板边缘啃掉几块（所有纹理层共用同一多边形，
+   否则底层会从缺口里漏出来）。只吃外层 2~8%，不破坏顶部梯形。
+   y 用百分比 = 当前墙面高的百分比（纹理层已跟随 --cover-h 撑满整面墙），
+   出掩体 11.4em 与躲藏 22.4em 两种高度下缺口都按比例落在墙边缘。 */
+.cover.critical .cover-face,
+.cover.critical .cover-panels,
+.cover.critical .cover-bolts,
+.cover.critical .cover-glow,
+.cover.critical i.cover-damage {
+  clip-path: polygon(
+    1.9% 0, 98.1% 0,
+    100% 22%, 97.4% 30%, 99.6% 38%, 96.2% 47%, 99% 55%, 95% 63%,
+    98.2% 71%, 93.4% 79%, 96.6% 87%, 92% 100%,
+    72% 100%, 66.8% 94.6%, 60.4% 100%,
+    31% 100%, 25.6% 95.2%, 20.4% 100%,
+    7.4% 100%, 3.4% 92.4%, 0 84%,
+    2.6% 76%, 0 66.8%, 2.9% 58%,
+    0.5% 49%, 2.4% 40%, 0 31%,
+    2.7% 22%, 0.7% 11%
+  );
+}
+
+/* 警戒条：不能套上面那个满高多边形（会把整面墙刷成黄黑条纹），
+   单独给一条被啃烂的窄带。 */
+.cover.critical .cover-stripe {
+  clip-path: polygon(
+    1.9% 0, 98.1% 0,
+    97.6% 0.7em, 93.2% 1.05em, 88.6% 0.72em, 82.4% 1.15em,
+    76.8% 0.8em, 69.4% 1.2em, 62.2% 0.78em, 54.6% 1.12em,
+    47.4% 0.74em, 39.8% 1.18em, 32.6% 0.8em, 25.2% 1.14em,
+    18.4% 0.76em, 11.6% 1.1em, 6.2% 0.74em, 2.1% 1.5em
+  );
+  opacity: .82;
+}
+
+/* 顶面：顶端崩掉两个 V 形缺口（::before 仍在 top:0，未被 overflow 裁掉） */
+.cover.critical::before {
+  clip-path: polygon(
+    0 100%, 2.2% 0,
+    34% 0, 39.5% 68%, 46% 0,
+    68% 0, 72.5% 52%, 78% 0,
+    97.8% 0, 100% 100%
+  );
+  background: linear-gradient(180deg, #5b6675 0%, #49535f 55%, #323a45 100%);
+}
+
+/* 贯穿大裂缝 + 分叉 + 缺口余烬（覆盖 --dmg 的渐进裂缝，
+   顶层还带一点缓慢的余烬明灭，幅度很小） */
+.cover.critical i.cover-damage {
+  opacity: 1;
+  background:
+    linear-gradient(66deg, transparent 33.4%, rgba(0, 0, 0, .94) 33.9%, rgba(0, 0, 0, .94) 35.6%, transparent 36.2%),
+    linear-gradient(66deg, transparent 32.8%, rgba(255, 104, 36, .3) 33.3%, transparent 36.8%),
+    linear-gradient(114deg, transparent 57.8%, rgba(0, 0, 0, .88) 58.3%, rgba(0, 0, 0, .88) 59.6%, transparent 60.2%),
+    linear-gradient(38deg, transparent 71.2%, rgba(0, 0, 0, .72) 71.7%, rgba(0, 0, 0, .72) 72.5%, transparent 73.1%),
+    linear-gradient(97deg, transparent 24.6%, rgba(0, 0, 0, .66) 25.1%, rgba(0, 0, 0, .66) 25.9%, transparent 26.5%),
+    radial-gradient(ellipse 26% 16% at 66% 90%, rgba(255, 110, 40, .44), transparent 74%),
+    radial-gradient(ellipse 22% 13% at 27% 76%, rgba(255, 80, 28, .36), transparent 76%),
+    radial-gradient(ellipse 44% 26% at 50% 100%, rgba(255, 62, 20, .24), transparent 82%);
+  animation: coverCriticalEmber 2.8s ease-in-out infinite;
+}
+
+/* 面板缝在残血时被裂缝盖过，压掉一点平整感 */
+.cover.critical .cover-panels { opacity: .62; }
+
+/* 螺栓掉了一半（原本四角的径向渐变淡下去） */
+.cover.critical .cover-bolts { opacity: .34; }
+
+@keyframes coverCriticalEmber {
+  0%, 100% { opacity: .9; }
+  44%      { opacity: 1; }
+  52%      { opacity: .84; }
+  62%      { opacity: .97; }
+}
 
 /* ---------- 覆盖层 ---------- */
 #vignette {
@@ -292,27 +696,35 @@ body {
 
 @keyframes hintBlink { 50% { opacity: .35; } }
 
-/* 换弹进度条 */
-.reload-meter {
-  width: 6.24em;
-  height: .3em;
-  background: rgba(130, 170, 200, .14);
-  border: 1px solid rgba(130, 180, 210, .22);
-  overflow: hidden;
+/* 换弹进度环：跟随准星的小尺寸 SVG 描边环（比 conic-gradient 更简洁） */
+.ch-reload {
+  position: absolute;
+  inset: -.85em;
+  /* SVG 有固有比例，只靠 inset 不会撑开，显式按 (=准星 2.7em + 1.7em) 撑成正方形 */
+  width: calc(100% + 1.7em);
+  height: calc(100% + 1.7em);
+  transform: rotate(-90deg);
   opacity: 0;
   transition: opacity .12s;
 }
 
-.reload-meter.show { opacity: 1; }
+#crosshair.reloading .ch-reload { opacity: 1; }
 
-.reload-meter i {
-  display: block;
-  height: 100%;
-  width: 100%;
-  background: linear-gradient(90deg, #ffb020, #ffd166);
-  box-shadow: 0 0 .6em rgba(255, 209, 102, .75);
-  transform: scaleX(0);
-  transform-origin: left center;
+.ch-reload-track {
+  fill: none;
+  stroke: rgba(140, 190, 220, .16);
+  stroke-width: 2;
+}
+
+/* r=16 → 周长 2πr ≈ 100.53，用 --rd 做 dashoffset 驱动进度 */
+.ch-reload-arc {
+  fill: none;
+  stroke: #ffd166;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-dasharray: 100.53;
+  stroke-dashoffset: var(--rd, 100.53);
+  filter: drop-shadow(0 0 .18em rgba(255, 209, 102, .8));
 }
 
 /* ---------- 准星 ---------- */
@@ -627,7 +1039,9 @@ body {
 
 /* 暂停时冻结角色动作 */
 #game.paused #char-breathe,
-#game.paused #char-kick {
+#game.paused #char-kick,
+#game.paused #char-reload,
+#game.paused .shells i {
   animation-play-state: paused;
 }
 
@@ -635,4 +1049,13 @@ body {
 @media (prefers-reduced-motion: reduce) {
   #char-breathe, #wave-banner.show, .screen { animation: none; }
   #wave-banner.show { opacity: 1; }
+  /* 换弹动作降级为「只切姿势、不做位移」，避免前庭敏感用户不适 */
+  #character.reloading #char-reload,
+  #character.reloading #char-kick,
+  #character.reloading .shells i { animation: none; }
+  /* 受击抖动同样降级：不做位移，只留红色描边一闪作为受伤提示 */
+  #char-hurt.hurt { animation: none; }
+  #char-hurt.hurt img { animation: hurtTint 200ms linear both; }
+  /* 残血余烬明灭也停掉，静态破碎外观已经足够表达 */
+  .cover.critical i.cover-damage { animation: none; opacity: .95; }
 }
