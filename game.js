@@ -180,13 +180,10 @@
       try { a.currentTime = 0; } catch (e) { /* 尚未 readyState>=1，等下次播放 */ }
     },
 
-    // 受伤语音：随机挑一条，绝不与上一条重叠（先停再播），120ms 冷却防叠噪音
+    // 受伤语音：随机挑一条，绝不与上一条重叠（先停再播），120ms 冷却防叠噪音。
+    // 不做任何优先级让位：新语音直接掐掉旧的（所有入口统一先 stopAllVoice 再播）。
     voiceHurt() {
       if (this.muted) return;
-      // 只有阵亡 / 过关的整段台词能让呻吟让位（Win 约 3.9 秒，Die 约 1.5 秒）。
-      // 短语音不再压住呻吟：它们只是点缀，而呻吟是挨打时最主要的听觉反馈，
-      // 后期杀敌换弹极频繁，若让短语音优先会让呻吟大半时候直接被吞掉。
-      if (longVoiceBusy()) return;
       this.voiceInit();
       if (!this.voiceEls) return;
       const now = Date.now();
@@ -198,10 +195,8 @@
       if (n > 1 && this.voiceEls[i] === this.voiceLast) i = (i + 1) % n; // 避开上一条
       const el = this.voiceEls[i];
 
-      // 先掐掉其余正在播的，再重播选中的这条 —— 任何时候最多一路语音
-      for (const a of this.voiceEls) {
-        if (a !== el && !a.paused) this.voiceRewind(a);
-      }
+      // 先掐掉其它所有人声（台词 / 短语音 / 呻吟互掐，新的覆盖旧的），再播选中的这条
+      stopAllVoice();
       this.voiceRewind(el);
       this.voiceLast = el;
       const p = el.play();
@@ -422,11 +417,6 @@
     }
   }
 
-  // 整段台词是否正在播：供 SFX.voiceHurt() 让位（函数声明会提升，SFX 方法运行时可用）
-  function longVoiceBusy() {
-    return !voiceDie.paused || !voiceWin.paused;
-  }
-
   let voiceDieUsed = false;   // endGame 可能被残留 tick 再调一次，防重复播放
 
   function playVoice(el) {
@@ -442,10 +432,9 @@
 
   /* ------------------------------ 短语音（开战 / 击杀 / 换弹） ------------------------------ */
   // 三套各 3 条（角色 c010 日配），与上面的受伤池、阵亡/过关台词分开管理。
-  // 全部走 playShortVoice() 一个入口，播放前先把其它人声掐掉，保证任何时候最多一路人声。
-  // 优先级：Die/Win > 受伤呻吟 > Battle_Ready / Kill_Monster / Reload
+  // 全部走 playShortVoice() 一个入口：先掐掉其它所有人声再播，新的直接覆盖旧的，无优先级。
   const VOICE_RELOAD_GAP = 4000;    // 换弹语音冷却：30 发一匣，后期一波要换两三次，条条都念会很吵
-  const VOICE_KILL_GAP = 8000;      // 击杀语音冷却：后期杀敌太密，拉长以给呻吟让出空间
+  const VOICE_KILL_GAP = 8000;      // 击杀语音冷却：后期杀敌太密，拉长避免条条都念
   const VOICE_KILL_CHANCE = 0.08;   // 击杀语音触发概率，随机，不是每杀一个都念
 
   const shortVoiceReload = [];
@@ -494,22 +483,10 @@
     stopShortVoice();
   }
 
-  // 受伤呻吟是否正在播。短语音播之前要检查它：呻吟比短语音重要，不主动打断。
-  function hurtVoiceBusy() {
-    const els = SFX.voiceEls;
-    if (!els) return false;
-    for (let i = 0; i < els.length; i++) {
-      if (!els[i].paused) return true;
-    }
-    return false;
-  }
-
-  // 短语音统一播放入口：先掐掉其它所有人声，再播挑中的这条。
-  // 返回 true 表示确实播了 —— 调用方据此更新冷却，被让位时不白耗冷却。
+  // 短语音统一播放入口：先掐掉其它所有人声（新的覆盖旧的），再播挑中的这条。
+  // 返回 true 表示确实播了 —— 调用方据此更新冷却。
   function playShortVoice(kind) {
     if (SFX.muted) return false;
-    if (longVoiceBusy()) return false;   // 阵亡 / 过关的整段台词优先，短语音让位
-    if (hurtVoiceBusy()) return false;   // 正挨打的呻吟正在播，短语音让位，不打断它
     const list = shortVoiceSet(kind);
     if (!list || !list.length) return false;
 
