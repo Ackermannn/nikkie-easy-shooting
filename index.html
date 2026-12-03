@@ -133,6 +133,29 @@
       <button id="retry-btn" class="cta" type="button">再次出击</button>
     </div>
   </div>
+  <div id="clear-screen" class="screen hidden">
+    <div class="panel clear">
+      <div class="clear-art" aria-hidden="true">
+        <img src="assets/rapi_reload.png?v=3" alt="" draggable="false">
+        <i class="clear-scrim"></i>
+      </div>
+      <div class="clear-body">
+        <div class="tag clear-tag"><span>//</span> ALL CLEAR</div>
+        <h2 class="clear-title"><i>全</i><i>部</i><i>击</i><i>破</i></h2>
+        <p class="sub">要塞核心已沉默，防线上再没有会动的东西。</p>
+        <div class="result">
+          <div class="cell"><span>总得分</span><b id="cl-score">0</b></div>
+          <div class="cell"><span>击破数</span><b id="cl-kills">0</b></div>
+          <div class="cell"><span>命中率</span><b id="cl-acc">0%</b></div>
+          <div class="cell"><span>最高连击</span><b id="cl-combo">0</b></div>
+        </div>
+        <div class="btn-row clear-actions">
+          <button id="cl-retry-btn" class="cta" type="button">再来一局</button>
+          <button id="cl-menu-btn" class="cta ghost" type="button">返回菜单</button>
+        </div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script src="game.js"></script>

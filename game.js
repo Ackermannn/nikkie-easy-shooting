@@ -41,7 +41,17 @@
       hp: 14, speed: 1.7, h: 2.60, hitW: 0.90, score: 500,
       color: '#f43f5e', dmg: 25, range: 7.2, cd: 2.1,
     },
+    // Boss 只出现在最后一关，不走上表的通用刷怪流程（见 spawnBoss / updateBoss）
+    boss: {
+      hp: 150, speed: 0.6, h: 4.6, hitW: 2.2, score: 5000,
+      color: '#ff2d55', dmg: 35, range: 14.0, cd: 2.6,
+    },
   };
+
+  // 12 个常规关 + 第 13 关 Boss。敌人数第 13 关封顶 16、刷怪间隔第 14 关封顶，
+  // 再往后只剩移速 +2% 的重复劳动，所以在这里收尾。
+  const STAGE_COUNT = 12;
+  const BOSS_WAVE = STAGE_COUNT + 1;
 
   /* ---------------------- 波次难度系数（只缩放攻击性） ----------------------
      用户反馈：前几关太难。这里不动 hp / speed（"打不死"和"太能打"是两种体验），
@@ -49,10 +59,10 @@
        第 1 关 0.42 → 第 4 关约 0.71 → 第 7 关及以后 1.0（回到原难度）
      ramp 用线性而非曲线，越小越软是平滑过渡，玩家不会在第 6/7 关撞到突兀的墙。 */
   function waveDiff(wave) {
-    const ramp = Math.min(1, Math.max(0, (wave - 1) / 6)); // 1→0，7→1
+    const ramp = Math.min(1, Math.max(0, (wave - 1) / 9)); // 1→0，10→1
     return 0.42 + 0.58 * ramp;                              // 0.42 → 1.0
   }
-  // 射击间隔倍数：第 1 关 1.58 → 第 7 关起 1.0。用 2-diff 而不是 1/diff，
+  // 射击间隔倍数：第 1 关 1.58 → 第 10 关起 1.0。用 2-diff 而不是 1/diff，
   // 是为了避免它和命中率、伤害三重相乘后把前几关压成"完全没有威胁"。
   function fireGapMul(wave) {
     return 2 - waveDiff(wave);
@@ -111,7 +121,7 @@
 
   /* ------------------------------ 状态 ------------------------------ */
   const G = {
-    state: 'menu',       // menu | playing | paused | over
+    state: 'menu',       // menu | playing | paused | over | clear
     time: 0,
     hp: MAX_HP,
     score: 0,
@@ -120,6 +130,8 @@
     kills: 0,
     shots: 0,
     hits: 0,
+    combo: 0,            // 当前连击（连续命中，脱靶清零）
+    comboMax: 0,         // 本局最高连击
     ammo: MAG_SIZE,
     reloading: false,
     reloadT: 0,
@@ -589,6 +601,21 @@
     return best;
   }
 
+  /* ------------------------------ 命中分区 ------------------------------ */
+  // 普通敌人：上部 24% 是头部（×2）；Boss 多一个胸口核心（×3），头 ×2，其余身体 ×1
+  function hitZone(e, r, x, y) {
+    if (e.type === 'boss') {
+      const coreY = r.top + r.h * 0.42;
+      const coreR = Math.max(10, r.h * 0.11);
+      if (Math.abs(y - coreY) < coreR && Math.abs(x - r.cx) < r.h * 0.17) {
+        return { dmg: 3, tag: '核心 3' };
+      }
+      if (y < r.top + r.h * 0.24) return { dmg: 2, tag: '头部 2' };
+      return { dmg: 1, tag: '1' };
+    }
+    return y < r.top + r.h * 0.24 ? { dmg: 2, tag: '暴击 2' } : { dmg: 1, tag: '1' };
+  }
+
   /* ------------------------------ 血包 ------------------------------ */
   function packScreen(p) {
     const s = FOCAL / p.z;
@@ -928,6 +955,9 @@
       e.spawnFade = Math.min(1, e.spawnFade + dt * 2.5);
       e.flash = Math.max(0, e.flash - dt);
 
+      // Boss 有自己的移动 / 三阶段节奏，不走通用刷怪逻辑
+      if (e.type === 'boss') { updateBoss(e, dt); continue; }
+
       if (e.z > e.def.range) {
         e.z = Math.max(e.def.range, e.z - e.def.speed * speedMul * dt);
       }
@@ -1007,6 +1037,149 @@
     SFX.zap();
     if (!hitPlayer) return;
     damagePlayer(Math.max(1, Math.round(e.def.dmg * (0.5 + 0.5 * prox) * d)));
+  }
+
+  /* ------------------------------ Boss ------------------------------
+     三阶段：100-66% / 66-33% / 33-0%
+       · 主炮前摇 1.5s → 1.25s → 1.0s，单发 35
+       · 召唤 8s/2 个 → 6s/3 个 → 4s/4 个
+       · 散射 三连 → 三连 → 五连，每发 12
+     Boss 不走 buildWave 队列，由 startWave 在第 13 关单独放出来。 */
+  const BOSS_PHASE = [
+    { pre: 1.5, cannonGap: 4.2, mainDmg: 35, summonGap: 8.0, summonN: 2, shots: 3, scatterGap: 6.5 },
+    { pre: 1.25, cannonGap: 3.6, mainDmg: 35, summonGap: 6.0, summonN: 3, shots: 3, scatterGap: 5.5 },
+    { pre: 1.0, cannonGap: 3.0, mainDmg: 35, summonGap: 4.0, summonN: 4, shots: 5, scatterGap: 4.5 },
+  ];
+
+  function bossPhaseOf(e) {
+    const ratio = e.hp / e.maxHp;
+    return ratio > 0.66 ? 0 : ratio > 0.33 ? 1 : 2;
+  }
+
+  function spawnBoss() {
+    const def = ENEMY_DEF.boss;
+    G.enemies.push({
+      type: 'boss',
+      def,
+      x: 0,
+      z: 26,
+      hp: def.hp,
+      maxHp: def.hp,
+      seed: 3.1,
+      bobPx: 0,
+      flash: 0,
+      spawnFade: 0,
+      sway: 0,
+      atkT: 0,
+      cannonT: 3.0,
+      telegraph: 0,
+      summonT: 3.6,
+      scatterT: 5.5,
+      phase: 0,
+    });
+  }
+
+  // Boss 的炮口（胸口主炮），画弹道和命中判定共用
+  function bossMuzzle(e) {
+    const r = enemyScreen(e);
+    return { x: r.cx, y: r.top + r.h * 0.44 };
+  }
+
+  function updateBoss(e, dt) {
+    const def = e.def;
+
+    // 停位 z = 14（设计稿只要求"不贴脸"、不近于 9；这个距离刚好让躯干和头都留在画面内）
+    if (e.z > def.range) e.z = Math.max(def.range, e.z - 2.4 * dt);
+    e.x = Math.sin(G.time * 0.55) * 1.1;
+
+    const hPx = (def.h * FOCAL) / e.z;
+    e.bobPx = Math.sin(G.time * 1.6 + e.seed) * hPx * 0.012;
+
+    const ph = bossPhaseOf(e);
+    if (ph !== e.phase) {
+      e.phase = ph;
+      G.shake = Math.max(G.shake, 10);
+      addText(W / 2, 208, '阶段 ' + (ph + 1) + ' / 3', ph === 2 ? '#ff2d55' : '#ffd166', 26);
+      SFX.click(200, 0.16, 0.22);
+      // 阶段切换必掉一个血包：给玩家一个喘息点，否则三阶段连打没有回血窗口
+      spawnPack((Math.random() - 0.5) * 2.2, 7.6);
+    }
+    const cfg = BOSS_PHASE[ph];
+
+    // 主炮：先亮前摇（drawBoss 里画炮口蓄能），前摇结束才真正开火
+    if (e.telegraph > 0) {
+      e.telegraph -= dt;
+      if (e.telegraph <= 0) {
+        bossShot(e, cfg.mainDmg, 0, true, 0.3);
+        e.cannonT = cfg.cannonGap;
+      }
+    } else {
+      e.cannonT -= dt;
+      if (e.cannonT <= 0) {
+        e.telegraph = cfg.pre;
+        SFX.click(150, 0.1, 0.14);
+      }
+    }
+
+    // 散射：三连 / 五连，每发 12
+    e.scatterT -= dt;
+    if (e.scatterT <= 0) {
+      e.scatterT = cfg.scatterGap;
+      const n = cfg.shots;
+      for (let i = 0; i < n; i++) {
+        bossShot(e, 12, (i - (n - 1) / 2) * 58, false, 0.2);
+      }
+    }
+
+    // 召唤小兵
+    e.summonT -= dt;
+    if (e.summonT <= 0) {
+      e.summonT = cfg.summonGap;
+      for (let i = 0; i < cfg.summonN; i++) {
+        spawnEnemy(Math.random() < 0.55 ? 'drone' : 'trooper');
+      }
+      addText(projX(e.x, e.z), H - 150, '召唤 ×' + cfg.summonN, '#22d3ee', 18);
+    }
+  }
+
+  function bossShot(e, dmg, offset, heavy, acc) {
+    if (G.state !== 'playing') return;
+    const mz = bossMuzzle(e);
+    const blocked = coverBlocks();
+    // Boss 不吃"越远越不准"：主炮 0.3、散射单片 0.2 是调平过的数字，
+    // 玩家全程不躲掩体打下来，预期掉 40～60 血；躲掩体只会砸掩体。
+    const hitRate = acc;
+    G.shake = Math.max(G.shake, heavy ? 8 : 3);
+
+    if (blocked) {
+      if (Math.random() >= hitRate) {
+        const missX = W / 2 + (Math.random() < 0.5 ? -1 : 1) * (180 + Math.random() * 200);
+        G.tracers.push({
+          x1: mz.x, y1: mz.y, x2: missX, y2: COVER_TOP_Y - 24 - Math.random() * 60,
+          life: 0.32, max: 0.32, color: '#ff2d55', w: heavy ? 5 : 2.6,
+        });
+        SFX.zap();
+        return;
+      }
+      const hitX = W / 2 + (Math.random() - 0.5) * 170;
+      G.tracers.push({
+        x1: mz.x, y1: mz.y, x2: hitX, y2: COVER_TOP_Y + Math.random() * 22,
+        life: 0.32, max: 0.32, color: '#ff2d55', w: heavy ? 5 : 2.6,
+      });
+      SFX.zap();
+      coverSparkCss(hitX);
+      damageCover(Math.max(2, Math.round(dmg * 0.8)));
+      return;
+    }
+
+    const hit = Math.random() < hitRate;
+    const tx = W / 2 + offset + (hit ? (Math.random() - 0.5) * 80 : (Math.random() < 0.5 ? -1 : 1) * (200 + Math.random() * 160));
+    G.tracers.push({
+      x1: mz.x, y1: mz.y, x2: tx, y2: hit ? H - 40 : H - 20,
+      life: 0.32, max: 0.32, color: '#ff2d55', w: heavy ? 6 : 2.8,
+    });
+    SFX.zap();
+    if (hit) damagePlayer(dmg);
   }
 
   // 掩体中弹闪光（画在掩体 DOM 上，不会被 canvas 图层盖住）
@@ -1170,6 +1343,14 @@
       if (playShortVoice('kill')) voiceKillAt = Date.now();
     }
     updateHud();
+
+    // Boss 倒下 → 残兵一起爆掉，直接进通关结算
+    if (e.type === 'boss') {
+      G.shake = Math.max(G.shake, 18);
+      const rest = G.enemies.slice();
+      for (let i = 0; i < rest.length; i++) killEnemy(rest[i]);
+      clearGame();
+    }
   }
 
   /* ------------------------------ 射击 ------------------------------ */
@@ -1223,17 +1404,19 @@
 
     if (hit) {
       const r = hit.r;
-      const crit = G.aimY < r.top + r.h * 0.24;
-      const dmg = crit ? 2 : 1;
+      const zone = hitZone(hit.e, r, G.aimX, G.aimY);
+      const dmg = zone.dmg;
 
       G.hits++;
+      G.combo++;
+      if (G.combo > G.comboMax) G.comboMax = G.combo;
       hit.e.hp -= dmg;
       hit.e.flash = 0.12;
 
-      spawnHitParticles(G.aimX, G.aimY, hit.e.def.color, crit);
-      addText(G.aimX, G.aimY - 12, crit ? '暴击 2' : '1', crit ? '#ffd166' : '#eaf6ff', crit ? 24 : 18);
+      spawnHitParticles(G.aimX, G.aimY, hit.e.def.color, dmg > 1);
+      addText(G.aimX, G.aimY - 12, zone.tag, dmg > 1 ? '#ffd166' : '#eaf6ff', dmg > 2 ? 26 : dmg > 1 ? 24 : 18);
       showHitmark();
-      SFX.hit(crit);
+      SFX.hit(dmg > 1);
 
       G.tracers.push({
         x1: mz.x, y1: mz.y, x2: G.aimX, y2: G.aimY,
@@ -1242,6 +1425,7 @@
 
       if (hit.e.hp <= 0) killEnemy(hit.e);
     } else {
+      G.combo = 0;   // 脱靶断连击
       G.tracers.push({
         x1: mz.x, y1: mz.y, x2: G.aimX, y2: G.aimY,
         life: 0.045, max: 0.045, color: 'rgba(160,230,255,0.5)', w: 1.4,
@@ -1364,6 +1548,21 @@
   /* ------------------------------ 波次 ------------------------------ */
   function startWave() {
     G.wave++;
+
+    // 第 13 关：不再刷小兵队列，直接放 Boss（设计稿里"12 关后直接进 Boss"）
+    if (G.wave === BOSS_WAVE) {
+      G.spawnQueue = [];
+      G.spawnT = 0;
+      G.inWave = true;
+      spawnBoss();
+      showBanner('BOSS // 要塞核心', true);
+      addText(W / 2, 268, '弱点：胸口核心 ×3', '#ffd166', 20, 0.6);
+      addText(W / 2, 300, '头部 ×2 · 身体 ×1', '#9fd8ee', 20, 0.9);
+      SFX.wave();
+      updateHud();
+      return;
+    }
+
     G.spawnQueue = buildWave(G.wave);
     G.spawnT = 0.5;
     G.inWave = true;
@@ -1415,6 +1614,8 @@
     G.kills = 0;
     G.shots = 0;
     G.hits = 0;
+    G.combo = 0;
+    G.comboMax = 0;
     G.ammo = MAG_SIZE;
     G.reloading = false;
     G.reloadT = 0;
@@ -1472,6 +1673,14 @@
     }
   }
 
+  function backToMenu() {
+    G.state = 'menu';
+    G.firing = false;
+    G.reloading = false;
+    stopAllVoice();
+    showScreen('menu-screen');
+  }
+
   function endGame() {
     G.state = 'over';
     G.firing = false;
@@ -1498,6 +1707,30 @@
       voiceDieUsed = true;
       playVoice(voiceDie);
     }
+  }
+
+  /* ------------------------------ 通关结算 ------------------------------ */
+  // 和 endGame 同样先锁状态再填面板；区别是给的是"全 部 击 破"而不是失败
+  function clearGame() {
+    G.state = 'clear';
+    G.firing = false;
+    G.reloading = false;
+    G.inCover = false;
+    charEl.classList.remove('reloading', 'in-cover');
+    gameEl.classList.remove('paused', 'in-cover');
+    G.best = Math.max(G.best, G.score);
+
+    try { localStorage.setItem('rapi-best', String(G.best)); } catch (e) { /* ignore */ }
+
+    $('cl-score').textContent = G.score.toLocaleString('en-US');
+    $('cl-kills').textContent = G.kills;
+    $('cl-acc').textContent = (G.shots ? Math.round((G.hits / G.shots) * 100) : 0) + '%';
+    $('cl-combo').textContent = G.comboMax;
+
+    updateHud();
+    showScreen('clear-screen');
+    SFX.wave();
+    playVoice(voiceWin);
   }
 
   /* ------------------------------ 绘制 ------------------------------ */
@@ -1764,6 +1997,202 @@
     ctx.stroke();
   }
 
+  /* --------- Boss 矢量立绘（局部坐标：脚底 y=0，头顶 y=-100） --------- */
+  function drawBoss(e) {
+    const base = e.phase === 1 ? '#ff9f1a' : '#ff2d55';
+    const t = G.time * 2 + e.seed;
+    const charge = e.telegraph > 0 ? clamp(1 - e.telegraph / 1.6, 0, 1) : 0;
+
+    // 地面阴影
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 50, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 机身主渐变：上亮下暗，避免大块纯色看起来像一块平板
+    const body = ctx.createLinearGradient(0, -100, 0, -30);
+    body.addColorStop(0, '#243348');
+    body.addColorStop(0.55, '#141d2b');
+    body.addColorStop(1, '#080d15');
+
+    /* 双腿：大腿 → 膝关节 → 小腿，比躯干亮一档，避免整块糊成黑影 */
+    const leg = ctx.createLinearGradient(0, -42, 0, 0);
+    leg.addColorStop(0, '#1d2839');
+    leg.addColorStop(0.6, '#121a26');
+    leg.addColorStop(1, '#05090f');
+    ctx.fillStyle = leg;
+    rr(ctx, -42, -42, 28, 42, 6); ctx.fill();
+    rr(ctx, 14, -42, 28, 42, 6); ctx.fill();
+    ctx.strokeStyle = 'rgba(160,205,240,0.18)';
+    ctx.lineWidth = 1;
+    rr(ctx, -42, -42, 28, 42, 6); ctx.stroke();
+    rr(ctx, 14, -42, 28, 42, 6); ctx.stroke();
+
+    // 膝关节装甲
+    ctx.fillStyle = '#243043';
+    rr(ctx, -40, -28, 24, 10, 3); ctx.fill();
+    rr(ctx, 16, -28, 24, 10, 3); ctx.fill();
+    ctx.fillStyle = hexA(base, 0.55);
+    ctx.fillRect(-38, -25, 20, 1.5);
+    ctx.fillRect(18, -25, 20, 1.5);
+
+    // 液压杆
+    ctx.strokeStyle = hexA(base, 0.4);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-28, -18); ctx.lineTo(-28, -4);
+    ctx.moveTo(28, -18); ctx.lineTo(28, -4);
+    ctx.stroke();
+
+    // 脚掌
+    ctx.fillStyle = '#05090f';
+    rr(ctx, -46, -10, 34, 10, 3); ctx.fill();
+    rr(ctx, 12, -10, 34, 10, 3); ctx.fill();
+    ctx.fillStyle = hexA(base, 0.5);
+    ctx.fillRect(-44, -8, 30, 1.6);
+    ctx.fillRect(14, -8, 30, 1.6);
+
+    /* 骨盆 / 腰块 */
+    ctx.fillStyle = '#111a27';
+    rr(ctx, -30, -56, 60, 18, 5); ctx.fill();
+
+    /* 躯干装甲：肩宽腰窄的机甲胸甲 */
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.moveTo(-42, -56);
+    ctx.lineTo(-40, -84);
+    ctx.lineTo(-22, -96);
+    ctx.lineTo(22, -96);
+    ctx.lineTo(40, -84);
+    ctx.lineTo(42, -56);
+    ctx.lineTo(24, -50);
+    ctx.lineTo(-24, -50);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = hexA(base, 0.45);
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    // 装甲缝 + 边缘高光
+    ctx.strokeStyle = 'rgba(150,200,235,0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-38, -78); ctx.lineTo(38, -78);
+    ctx.moveTo(-36, -64); ctx.lineTo(36, -64);
+    ctx.stroke();
+
+    /* 肩炮塔（贴住躯干，不是浮空方块） */
+    [[-1, -1], [1, 1]].forEach(([sx]) => {
+      ctx.fillStyle = '#0f1824';
+      rr(ctx, sx < 0 ? -56 : 38, -90, 18, 26, 4); ctx.fill();
+      ctx.strokeStyle = hexA(base, 0.4);
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#05090f';
+      rr(ctx, sx < 0 ? -54 : 40, -86, 14, 6, 2); ctx.fill();
+    });
+
+    /* 胸口核心 = 弱点（命中判定见 hitZone，半径与 0.11×h 对齐） */
+    const pulse = clamp(0.5 + Math.sin(t * 1.6) * 0.22 + charge * 0.45, 0, 1);
+    ctx.fillStyle = 'rgba(4,8,14,0.95)';
+    ctx.beginPath(); ctx.arc(0, -58, 14, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = hexA(base, 0.85);
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, -58, 14, 0, Math.PI * 2); ctx.stroke();
+    // 核心外环刻度
+    ctx.strokeStyle = hexA(base, 0.35);
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(0, -58, 17.5, 0, Math.PI * 2); ctx.stroke();
+    const cg = ctx.createRadialGradient(0, -58, 0, 0, -58, 13);
+    cg.addColorStop(0, 'rgba(255,255,255,' + pulse.toFixed(3) + ')');
+    cg.addColorStop(0.4, hexA(base, pulse));
+    cg.addColorStop(1, hexA(base, 0));
+    ctx.fillStyle = cg;
+    ctx.beginPath(); ctx.arc(0, -58, 13, 0, Math.PI * 2); ctx.fill();
+    // 核心放射光
+    const corona = ctx.createRadialGradient(0, -58, 8, 0, -58, 42 + charge * 26);
+    corona.addColorStop(0, hexA(base, 0.22 * pulse));
+    corona.addColorStop(1, hexA(base, 0));
+    ctx.fillStyle = corona;
+    ctx.fillRect(-70, -100, 140, 100);
+
+    /* 主炮双管（前摇时枪口蓄能） */
+    ctx.fillStyle = '#080d15';
+    rr(ctx, -26, -62, 10, 14, 3); ctx.fill();
+    rr(ctx, 16, -62, 10, 14, 3); ctx.fill();
+    ctx.fillStyle = hexA(base, 0.45);
+    ctx.fillRect(-25, -60, 8, 1.6);
+    ctx.fillRect(17, -60, 8, 1.6);
+    if (charge > 0) {
+      ctx.fillStyle = 'rgba(255,80,110,' + (0.3 + charge * 0.6).toFixed(3) + ')';
+      ctx.shadowColor = '#ff2d55';
+      ctx.shadowBlur = 16 + charge * 24;
+      ctx.fillRect(-26, -62, 10, 5);
+      ctx.fillRect(16, -62, 10, 5);
+      ctx.shadowBlur = 0;
+    }
+
+    /* 头部：楔形 + 单眼护目镜 */
+    ctx.fillStyle = '#0b131e';
+    ctx.beginPath();
+    ctx.moveTo(-15, -96);
+    ctx.lineTo(-9, -100);
+    ctx.lineTo(9, -100);
+    ctx.lineTo(15, -96);
+    ctx.lineTo(12, -84);
+    ctx.lineTo(-12, -84);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = hexA(base, 0.55);
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    ctx.fillStyle = hexA(base, 0.9);
+    ctx.shadowColor = base;
+    ctx.shadowBlur = 8 + charge * 16;
+    ctx.fillRect(-10, -94, 20, 3.5);
+    ctx.shadowBlur = 0;
+
+    /* 腰部散热条纹（阶段越高越亮） */
+    ctx.fillStyle = hexA(base, e.phase === 2 ? 0.5 : 0.22);
+    for (let i = -2; i <= 2; i++) {
+      ctx.fillRect(i * 11 - 2, -48, 4, 5);
+    }
+  }
+
+  function drawBossBar(e) {
+    const bw = Math.min(760, W * 0.56);
+    const bx = W / 2 - bw / 2;
+    const by = 46;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(4,8,14,0.82)';
+    ctx.fillRect(bx - 6, by - 6, bw + 12, 22);
+    ctx.strokeStyle = 'rgba(255,45,85,0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx - 6, by - 6, bw + 12, 22);
+
+    const p = clamp(e.hp / e.maxHp, 0, 1);
+    const grad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    grad.addColorStop(0, '#ff2d55');
+    grad.addColorStop(0.55, '#ff7a1a');
+    grad.addColorStop(1, '#ffd166');
+    ctx.fillStyle = grad;
+    ctx.fillRect(bx, by, bw * p, 10);
+
+    // 阶段刻度 33% / 66%
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(bx + bw * 0.33 - 1, by, 2, 10);
+    ctx.fillRect(bx + bw * 0.66 - 1, by, 2, 10);
+
+    ctx.font = '700 12px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = 'rgba(255,196,208,0.9)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('BOSS · 要塞核心', bx - 6, by - 10);
+    ctx.textAlign = 'right';
+    ctx.fillText(Math.ceil(e.hp) + ' / ' + e.maxHp, bx + bw + 6, by - 10);
+    ctx.restore();
+  }
+
   function drawEnemy(e) {
     const r = enemyScreen(e);
     if (r.bottom < HORIZON - 10) return;
@@ -1781,6 +2210,7 @@
     ctx.fillRect(-92, -150, 184, 160);
 
     if (e.type === 'drone') drawDrone(e);
+    else if (e.type === 'boss') drawBoss(e);
     else if (e.type === 'elite') drawElite(e);
     else drawTrooper(e);
 
@@ -1796,6 +2226,11 @@
     }
 
     ctx.restore();
+
+    if (e.type === 'boss') {
+      drawBossBar(e);
+      return;
+    }
 
     if (e.type === 'elite' && e.hp < e.maxHp) {
       const bw = Math.max(40, r.h * 0.72);
@@ -1935,6 +2370,8 @@
   $('retry-btn').addEventListener('click', startGame);
   $('restart-btn').addEventListener('click', startGame);
   $('resume-btn').addEventListener('click', togglePause);
+  $('cl-retry-btn').addEventListener('click', startGame);
+  $('cl-menu-btn').addEventListener('click', backToMenu);
 
   $('mute-btn').addEventListener('click', () => {
     SFX.muted = !SFX.muted;
