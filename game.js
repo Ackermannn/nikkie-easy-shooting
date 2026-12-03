@@ -13,10 +13,15 @@
   const CAM_H = 1.15;      // 摄像机高度（米）
 
   const FIRE_INTERVAL = 0.115;
-  const MAG_SIZE = 12;
+  const MAG_SIZE = 30;
   const RELOAD_TIME = 1.2;
   const MAX_HP = 100;
   const SPAWN_Z = 34;
+
+  const PACK_DROP = 0.10;   // 击杀掉落血包概率
+  const PACK_HEAL = 0.20;   // 回血比例（最大生命）
+  const PACK_LIFE = 12;     // 血包存活秒数
+  const PACK_H = 0.5;       // 血包世界高度（米）
 
   const ENEMY_DEF = {
     drone: {
@@ -104,6 +109,7 @@
     particles: [],
     texts: [],
     tracers: [],
+    packs: [],
     spawnQueue: [],
     spawnT: 0,
     inWave: false,
@@ -393,6 +399,147 @@
     return best;
   }
 
+  /* ------------------------------ 血包 ------------------------------ */
+  function packScreen(p) {
+    const s = FOCAL / p.z;
+    const size = PACK_H * s;
+    const cx = projX(p.x, p.z);
+    const ground = projY(p.z);
+    // 轻微上下浮动
+    const bob = Math.sin(G.time * 2.4 + p.seed) * size * 0.08;
+    const half = size / 2;
+    const cy = ground - half + bob;
+    return { cx, cy, size, half, ground, s };
+  }
+
+  function pickPack(x, y) {
+    let best = null;
+    for (let i = 0; i < G.packs.length; i++) {
+      const p = G.packs[i];
+      const r = packScreen(p);
+      if (x >= r.cx - r.half && x <= r.cx + r.half &&
+          y >= r.cy - r.half && y <= r.cy + r.half) {
+        if (!best || p.z < best.p.z) best = { p, r };
+      }
+    }
+    return best;
+  }
+
+  function spawnPack(x, z) {
+    G.packs.push({
+      x,
+      z,
+      seed: Math.random() * 100,
+      life: PACK_LIFE,
+      max: PACK_LIFE,
+      spin: 0,
+    });
+  }
+
+  function pickupPack(p) {
+    const idx = G.packs.indexOf(p);
+    if (idx === -1) return;
+    G.packs.splice(idx, 1);
+
+    const r = packScreen(p);
+    const heal = MAX_HP * PACK_HEAL;
+    G.hp = Math.min(MAX_HP, G.hp + heal);
+
+    addText(r.cx, r.cy - r.size * 0.6, '+' + Math.round(heal) + ' HP', '#7dffb0', 22);
+
+    for (let i = 0; i < 14; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 50 + Math.random() * 240;
+      G.particles.push({
+        x: r.cx,
+        y: r.cy,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 70,
+        life: 0.35 + Math.random() * 0.35,
+        max: 0.7,
+        size: 1.5 + Math.random() * 2.5,
+        color: Math.random() < 0.4 ? '#ffffff' : '#7dffb0',
+        grav: 420,
+      });
+    }
+
+    SFX.click(1050, 0.10, 0.06);
+    updateHud();
+  }
+
+  function updatePacks(dt) {
+    for (let i = G.packs.length - 1; i >= 0; i--) {
+      const p = G.packs[i];
+      p.life -= dt;
+      p.spin += dt * 1.6;
+      if (p.life <= 0) G.packs.splice(i, 1);
+    }
+  }
+
+  function drawPacks() {
+    if (!G.packs.length) return;
+    const list = G.packs.slice().sort((a, b) => b.z - a.z);
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      const r = packScreen(p);
+      if (r.ground < HORIZON - 10) continue;
+
+      const fade = p.life < 1.2 ? clamp(p.life / 1.2, 0, 1) : 1;
+      const pulse = 0.55 + Math.sin(G.time * 4 + p.seed) * 0.25;
+      const half = r.half;
+
+      ctx.save();
+      ctx.globalAlpha = fade;
+
+      // 地面投影
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.beginPath();
+      ctx.ellipse(r.cx, r.ground, half * 0.95, half * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 脉冲光晕
+      const halo = ctx.createRadialGradient(r.cx, r.cy, 0, r.cx, r.cy, half * 2.6);
+      halo.addColorStop(0, 'rgba(125,255,176,' + (pulse * 0.34).toFixed(3) + ')');
+      halo.addColorStop(1, 'rgba(125,255,176,0)');
+      ctx.fillStyle = halo;
+      ctx.fillRect(r.cx - half * 2.6, r.cy - half * 2.6, half * 5.2, half * 5.2);
+
+      // 箱体（自转用横向压缩模拟）
+      const spin = 1 - Math.abs(Math.sin(p.spin)) * 0.32;
+      ctx.translate(r.cx, r.cy);
+      ctx.scale(spin, 1);
+
+      rr(ctx, -half, -half, half * 2, half * 2, half * 0.22);
+      const body = ctx.createLinearGradient(0, -half, 0, half);
+      body.addColorStop(0, '#f4fff8');
+      body.addColorStop(1, '#cfeede');
+      ctx.fillStyle = body;
+      ctx.fill();
+
+      ctx.strokeStyle = '#25d07a';
+      ctx.lineWidth = Math.max(1, half * 0.14);
+      ctx.stroke();
+
+      // 白色十字 + 绿色描边（先画大一圈的绿十字做描边）
+      const t = half * 0.28;
+      const g = t + Math.max(1, half * 0.09);
+      ctx.fillStyle = '#25d07a';
+      ctx.fillRect(-g, -half * 0.62 - (g - t), g * 2, half * 1.24 + (g - t) * 2);
+      ctx.fillRect(-half * 0.62 - (g - t), -g, half * 1.24 + (g - t) * 2, g * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-t, -half * 0.62, t * 2, half * 1.24);
+      ctx.fillRect(-half * 0.62, -t, half * 1.24, t * 2);
+
+      // 微光
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(125,255,176,' + (pulse * 0.5).toFixed(3) + ')';
+      rr(ctx, -half, -half, half * 2, half * 2, half * 0.22);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
   /* ------------------------------ 输入 ------------------------------ */
   function toGameCoords(clientX, clientY) {
     const r = gameEl.getBoundingClientRect();
@@ -639,6 +786,10 @@
     G.score += e.def.score;
     G.kills++;
     addText(cx, cy - r.h * 0.1, '+' + e.def.score, '#9ff5ff', Math.max(15, Math.min(26, r.h * 0.1)));
+
+    // 概率掉落血包（落在敌人死亡时的世界坐标）
+    if (Math.random() < PACK_DROP) spawnPack(e.x, e.z);
+
     SFX.kill();
     updateHud();
   }
@@ -673,8 +824,23 @@
     SFX.shoot();
     kickCharacter();
 
-    const hit = pickEnemy(G.aimX, G.aimY);
     const mz = muzzlePoint();
+
+    // 血包优先：命中血包则直接结束本次射击，不再判定敌人
+    const pack = pickPack(G.aimX, G.aimY);
+    if (pack) {
+      G.hits++;
+      G.tracers.push({
+        x1: mz.x, y1: mz.y, x2: G.aimX, y2: G.aimY,
+        life: 0.05, max: 0.05, color: '#7dffb0', w: 2.2,
+      });
+      pickupPack(pack.p);
+      if (G.ammo <= 0) startReload();
+      updateHud();
+      return;
+    }
+
+    const hit = pickEnemy(G.aimX, G.aimY);
 
     if (hit) {
       const r = hit.r;
@@ -851,6 +1017,7 @@
     G.particles.length = 0;
     G.texts.length = 0;
     G.tracers.length = 0;
+    G.packs.length = 0;
     G.spawnQueue.length = 0;
     G.inWave = false;
     G.waveDelay = 0.7;
@@ -1271,6 +1438,8 @@
     const list = G.enemies.slice().sort((a, b) => b.z - a.z);
     for (let i = 0; i < list.length; i++) drawEnemy(list[i]);
 
+    drawPacks();
+
     drawTracers();
     drawParticles();
     drawTexts();
@@ -1298,6 +1467,7 @@
     }
 
     updateParticles(dt);
+    updatePacks(dt);
     updateTexts(dt);
     updateTracers(dt);
     updateHurt(dt);

@@ -262,11 +262,11 @@ body {
 }
 
 /* 弹药 */
-.ammo-pips { display: flex; gap: .24em; }
+.ammo-pips { display: flex; gap: .14em; }
 
 .ammo-pips i {
   display: block;
-  width: .3em;
+  width: .19em;
   height: 1.05em;
   background: rgba(130, 170, 200, .14);
   border: 1px solid rgba(130, 180, 210, .22);

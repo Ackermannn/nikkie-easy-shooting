@@ -9,3 +9,10 @@ dist/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 本地记忆索引
+.memsearch/
+
+# ��ʱ�ļ�
+.commitmsg.txt
+.shot_*.png
