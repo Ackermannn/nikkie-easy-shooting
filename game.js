@@ -69,9 +69,7 @@
   const ctx = canvas.getContext('2d');
   const charEl = $('character');
   const coverEl = $('cover');
-  const coverFrontEl = null; // 前层掩体已移除（index.html 不再有 #cover-front），保留变量名兼容旧调用
-  const coverBarEl = null; // 血条已移除（index.html 不再有 #cover-bar），保留变量名兼容旧调用
-  const coverFillEl = null; // 血条已移除（index.html 不再有 #cover-fill），保留变量名兼容旧调用
+  // 前层掩体 / 血条均已移除（index.html 里不再有对应节点），旧变量与调用点一并清掉
   const charKickEl = $('char-kick');
   const charHurtEl = $('char-hurt');
   const crossEl = $('crosshair');
@@ -185,6 +183,10 @@
     // 受伤语音：随机挑一条，绝不与上一条重叠（先停再播），120ms 冷却防叠噪音
     voiceHurt() {
       if (this.muted) return;
+      // 只有阵亡 / 过关的整段台词能让呻吟让位（Win 约 3.9 秒，Die 约 1.5 秒）。
+      // 短语音不再压住呻吟：它们只是点缀，而呻吟是挨打时最主要的听觉反馈，
+      // 后期杀敌换弹极频繁，若让短语音优先会让呻吟大半时候直接被吞掉。
+      if (longVoiceBusy()) return;
       this.voiceInit();
       if (!this.voiceEls) return;
       const now = Date.now();
@@ -420,18 +422,110 @@
     }
   }
 
+  // 整段台词是否正在播：供 SFX.voiceHurt() 让位（函数声明会提升，SFX 方法运行时可用）
+  function longVoiceBusy() {
+    return !voiceDie.paused || !voiceWin.paused;
+  }
+
   let voiceDieUsed = false;   // endGame 可能被残留 tick 再调一次，防重复播放
 
   function playVoice(el) {
     if (!el) return;
     if (SFX.muted) return;
-    if (SFX.voiceStop) SFX.voiceStop();   // 别和受伤语音叠在一起
-    stopVoices();
+    stopAllVoice();   // 全部掐掉再播：受伤池 + 其余台词 + 短语音
     try {
       el.currentTime = 0;
       const p = el.play();
       if (p && p.catch) p.catch(() => { /* 自动播放策略拦截时静默失败 */ });
     } catch (e) { /* ignore */ }
+  }
+
+  /* ------------------------------ 短语音（开战 / 击杀 / 换弹） ------------------------------ */
+  // 三套各 3 条（角色 c010 日配），与上面的受伤池、阵亡/过关台词分开管理。
+  // 全部走 playShortVoice() 一个入口，播放前先把其它人声掐掉，保证任何时候最多一路人声。
+  // 优先级：Die/Win > 受伤呻吟 > Battle_Ready / Kill_Monster / Reload
+  const VOICE_RELOAD_GAP = 4000;    // 换弹语音冷却：30 发一匣，后期一波要换两三次，条条都念会很吵
+  const VOICE_KILL_GAP = 8000;      // 击杀语音冷却：后期杀敌太密，拉长以给呻吟让出空间
+  const VOICE_KILL_CHANCE = 0.08;   // 击杀语音触发概率，随机，不是每杀一个都念
+
+  const shortVoiceReload = [];
+  const shortVoiceKill = [];
+  const shortVoiceReady = [];
+
+  function loadShortVoice(list, base, vol) {
+    for (let i = 1; i <= 3; i++) {
+      const a = new Audio('assets/voice/' + base + i + '.wav');
+      a.preload = 'auto';
+      a.volume = vol;
+      list.push(a);
+    }
+  }
+  loadShortVoice(shortVoiceReload, 'c010_Reload_', 0.45);
+  loadShortVoice(shortVoiceKill, 'c010_Kill_Monster_', 0.45);
+  loadShortVoice(shortVoiceReady, 'c010_Battle_Ready_', 0.45);
+
+  let voiceReloadAt = 0;     // 换弹语音上次真正播出的时间戳
+  let voiceKillAt = 0;       // 击杀语音上次真正播出的时间戳
+  let shortVoiceLast = null; // 上一句短语音，随机挑选时避开
+
+  function shortVoiceSet(kind) {
+    if (kind === 'reload') return shortVoiceReload;
+    if (kind === 'kill') return shortVoiceKill;
+    if (kind === 'ready') return shortVoiceReady;
+    return null;
+  }
+
+  // 掐掉所有短语音
+  function stopShortVoice() {
+    const sets = [shortVoiceReload, shortVoiceKill, shortVoiceReady];
+    for (let k = 0; k < sets.length; k++) {
+      const list = sets[k];
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        if (!el.paused) SFX.voiceRewind(el);   // 复用带 try/catch 的倒回，兜住元数据未就绪
+      }
+    }
+  }
+
+  // 所有人声一起掐：静音开关、开新局、播 Die/Win 之前都走这里
+  function stopAllVoice() {
+    if (SFX.voiceStop) SFX.voiceStop();
+    stopVoices();
+    stopShortVoice();
+  }
+
+  // 受伤呻吟是否正在播。短语音播之前要检查它：呻吟比短语音重要，不主动打断。
+  function hurtVoiceBusy() {
+    const els = SFX.voiceEls;
+    if (!els) return false;
+    for (let i = 0; i < els.length; i++) {
+      if (!els[i].paused) return true;
+    }
+    return false;
+  }
+
+  // 短语音统一播放入口：先掐掉其它所有人声，再播挑中的这条。
+  // 返回 true 表示确实播了 —— 调用方据此更新冷却，被让位时不白耗冷却。
+  function playShortVoice(kind) {
+    if (SFX.muted) return false;
+    if (longVoiceBusy()) return false;   // 阵亡 / 过关的整段台词优先，短语音让位
+    if (hurtVoiceBusy()) return false;   // 正挨打的呻吟正在播，短语音让位，不打断它
+    const list = shortVoiceSet(kind);
+    if (!list || !list.length) return false;
+
+    const n = list.length;
+    let i = (Math.random() * n) | 0;
+    if (n > 1 && list[i] === shortVoiceLast) i = (i + 1) % n;   // 避开上一条
+    const el = list[i];
+
+    stopAllVoice();
+    shortVoiceLast = el;
+    try {
+      el.currentTime = 0;
+      const p = el.play();
+      if (p && p.catch) p.catch(() => { /* 自动播放策略拦截时静默失败 */ });
+    } catch (e) { /* ignore */ }
+    return true;
   }
 
   /* ------------------------------ 背景数据 ------------------------------ */
@@ -783,7 +877,6 @@
     }
   }
 
-  let bannerTimer = 0;
   function showBanner(text, danger) {
     bannerEl.textContent = text;
     bannerEl.classList.toggle('danger', !!danger);
@@ -1002,9 +1095,7 @@
     const ratio = G.coverAlive ? clamp(G.coverHp / COVER_MAX_HP, 0, 1) : 0;
     // 存活且残血 → 破碎外观；回满 / 已被摧毁 → 撤回（.destroyed 才是摧毁态）
     coverEl.classList.toggle('critical', G.coverAlive && ratio <= COVER_CRITICAL_RATIO);
-    for (const el of [coverEl, coverFrontEl].filter(Boolean)) {
-      el.style.setProperty('--dmg', ((1 - ratio) * 0.92).toFixed(3));
-    }
+    coverEl.style.setProperty('--dmg', ((1 - ratio) * 0.92).toFixed(3));
   }
 
   function damageCover(dmg) {
@@ -1021,7 +1112,6 @@
     charEl.classList.remove('in-cover');
     gameEl.classList.remove('in-cover');
     coverEl.classList.add('destroyed');
-    if (coverFrontEl) coverFrontEl.classList.add('destroyed');
     // 摧毁态用 .destroyed，必须撤掉残血破碎外观，两者不能同时存在
     coverEl.classList.remove('critical');
     updateAmmo();
@@ -1056,7 +1146,6 @@
     G.coverHp = COVER_MAX_HP;
     G.coverAlive = true;
     coverEl.classList.remove('destroyed', 'hit', 'critical');
-    if (coverFrontEl) coverFrontEl.classList.remove('destroyed', 'hit');
     updateCoverBar(true);
     if (G.inCover) {
       G.inCover = false;
@@ -1099,6 +1188,10 @@
     if (Math.random() < PACK_DROP) spawnPack(e.x, e.z);
 
     SFX.kill();
+    // 击杀语音：8% 概率 + 8 秒冷却，两个条件都要满足，不是每杀一个都念
+    if (Math.random() < VOICE_KILL_CHANCE && Date.now() - voiceKillAt >= VOICE_KILL_GAP) {
+      if (playShortVoice('kill')) voiceKillAt = Date.now();
+    }
     updateHud();
   }
 
@@ -1193,6 +1286,10 @@
     SFX.reloadStart();
     setTimeout(() => { if (G.reloading) SFX.click(480, 0.1, 0.06); }, 330);   // 弹匣脱出
     setTimeout(() => { if (G.reloading) SFX.click(1200, 0.13, 0.07); }, 830); // 弹匣拍入
+    // 换弹语音：4 秒冷却，避免后期一波两三次换弹时条条都念
+    if (Date.now() - voiceReloadAt >= VOICE_RELOAD_GAP) {
+      if (playShortVoice('reload')) voiceReloadAt = Date.now();
+    }
     updateHud();
   }
 
@@ -1332,7 +1429,7 @@
   function startGame() {
     SFX.init();
     voiceDieUsed = false;   // 新一局重新允许阵亡语音
-    stopVoices();           // 上一局若还在念阵亡台词，直接掐断
+    stopAllVoice();         // 上一局残留的任何人声（台词 / 短语音）直接掐断
 
     G.state = 'playing';
     G.hp = MAX_HP;
@@ -1367,13 +1464,21 @@
     G.coverHp = COVER_MAX_HP;
     G.coverAlive = true;
     coverEl.classList.remove('destroyed', 'hit', 'critical');
-    if (coverFrontEl) coverFrontEl.classList.remove('destroyed', 'hit');
     updateCoverBar(true);
+    // 残留的角色动画类：这两个类只在触发处 add，不清理会跨局带进新一局
+    if (charHurtEl) charHurtEl.classList.remove('hurt');
+    if (charKickEl) charKickEl.classList.remove('kick');
     hurtEl.style.opacity = 0;
     gameEl.classList.remove('danger', 'paused');
 
     hideScreens();
     updateHud();
+
+    // 开战语音：每局只播一次。放在所有清理（stopVoices / 类名重置）之后，
+    // 免得刚播出来就被本函数开头的清理掐掉；playShortVoice 内部会再统一掐一次残留人声。
+    voiceReloadAt = 0;   // 新一局冷却归零，否则会被上一局的时间戳挡住
+    voiceKillAt = 0;
+    playShortVoice('ready');
   }
 
   function togglePause() {
@@ -1843,6 +1948,12 @@
   moveAim(window.innerWidth / 2, window.innerHeight / 2);
   requestAnimationFrame(frame);
 
+  // .kick 用完必须撤掉：否则换弹时被 `#character.reloading #char-kick` 压住的这条动画，
+  // 会在 reloading 类撤掉的瞬间复活，凭空补抖一次。只清 kick，不动 reloadShake。
+  charKickEl.addEventListener('animationend', (e) => {
+    if (e.animationName === 'kick') charKickEl.classList.remove('kick');
+  });
+
   $('start-btn').addEventListener('click', startGame);
   $('retry-btn').addEventListener('click', startGame);
   $('restart-btn').addEventListener('click', startGame);
@@ -1854,7 +1965,7 @@
     b.textContent = SFX.muted ? 'SND OFF' : 'SND ON';
     b.classList.toggle('muted', SFX.muted);
     if (!SFX.muted) { SFX.init(); SFX.click(1200, 0.1, 0.05); }
-    else { SFX.voiceStop(); stopVoices(); } // 受伤语音 + 阵亡/过关语音都要手动掐断
+    else { stopAllVoice(); } // 受伤池 + 阵亡/过关台词 + 短语音全部手动掐断
   });
 
   // 首次进入游戏时解锁音频
