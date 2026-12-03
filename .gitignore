@@ -1,0 +1,11 @@
+# 本地编辑器 / Agent 启动配置（含本机绝对路径）
+.claude/
+
+# 依赖与构建产物
+node_modules/
+dist/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini

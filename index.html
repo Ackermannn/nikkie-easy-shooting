@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAPI // 火线</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="game" class="in-menu">
+  <canvas id="scene" width="1280" height="720"></canvas>
+
+  <div id="character" aria-hidden="true">
+    <div id="char-kick">
+      <div id="char-breathe">
+        <img class="pose-back" src="assets/rapi_aim.png?v=3" alt="" draggable="false">
+        <img class="pose-reload" src="assets/rapi_reload.png?v=3" alt="" draggable="false">
+      </div>
+    </div>
+  </div>
+
+  <div id="vignette"></div>
+  <div id="hurt-overlay"></div>
+
+  <div id="hud">
+    <div class="hud-corner tl">
+      <div class="stat">
+        <span class="k">WAVE</span>
+        <span class="v" id="wave-num">00</span>
+      </div>
+      <div class="stat">
+        <span class="k">SCORE</span>
+        <span class="v sm" id="score-num">0</span>
+      </div>
+    </div>
+
+    <div class="hud-corner tr">
+      <div class="mini"><span class="k">命中率</span><span id="acc-num">--</span></div>
+      <div class="mini"><span class="k">最高分</span><span id="best-num">0</span></div>
+      <button id="mute-btn" class="icon-btn" type="button" title="音效开关">SND ON</button>
+    </div>
+
+    <div class="hud-corner bl">
+      <div class="hp-row" id="hp-row">
+        <span class="k">HP</span>
+        <div class="hp-bar"><i id="hp-fill"></i></div>
+        <span class="hp-num" id="hp-num">100</span>
+      </div>
+    </div>
+
+    <div class="hud-corner br">
+      <div class="reload-meter" id="reload-meter"><i id="reload-meter-fill"></i></div>
+      <div class="ammo-pips" id="ammo-pips"></div>
+      <div class="reload-hint" id="reload-hint">R 换弹</div>
+    </div>
+  </div>
+
+  <div id="crosshair">
+    <i class="ch-ring"></i>
+    <i class="ch-dot"></i>
+    <i class="ch-tick t"></i>
+    <i class="ch-tick b"></i>
+    <i class="ch-tick l"></i>
+    <i class="ch-tick r"></i>
+    <svg class="hitmark" viewBox="0 0 24 24"><path d="M5 5l4.5 4.5M19 5l-4.5 4.5M5 19l4.5-4.5M19 19l-4.5-4.5"/></svg>
+  </div>
+
+  <div id="wave-banner"></div>
+
+  <div id="menu-screen" class="screen">
+    <div class="panel">
+      <div class="tag"><span>//</span> STATIONARY SHOOTER</div>
+      <h1>RAPI<i>//</i><b>火线</b></h1>
+      <p class="sub">防线只剩你一个人，它们正从废墟深处逼近。</p>
+      <div class="controls">
+        <div><kbd>左键</kbd><span>开火</span></div>
+        <div><kbd>R</kbd><span>换弹</span></div>
+        <div><kbd>ESC</kbd><span>暂停</span></div>
+      </div>
+      <button id="start-btn" class="cta" type="button">开始作战</button>
+      <p class="hint">建议全屏 · 拖动鼠标瞄准</p>
+    </div>
+  </div>
+
+  <div id="pause-screen" class="screen hidden">
+    <div class="panel slim">
+      <h2>已暂停</h2>
+      <div class="btn-row">
+        <button id="resume-btn" class="cta" type="button">继续作战</button>
+        <button id="restart-btn" class="cta ghost" type="button">重新开始</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="over-screen" class="screen hidden">
+    <div class="panel">
+      <div class="tag danger"><span>//</span> MISSION FAILED</div>
+      <h2 class="ko">防线失守</h2>
+      <div class="result">
+        <div class="cell"><span>得分</span><b id="go-score">0</b></div>
+        <div class="cell"><span>波次</span><b id="go-wave">0</b></div>
+        <div class="cell"><span>击杀</span><b id="go-kills">0</b></div>
+        <div class="cell"><span>命中率</span><b id="go-acc">0%</b></div>
+      </div>
+      <p class="best">历史最高 <b id="go-best">0</b></p>
+      <button id="retry-btn" class="cta" type="button">再次出击</button>
+    </div>
+  </div>
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
