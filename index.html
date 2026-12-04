@@ -92,6 +92,30 @@
 
   <div id="wave-banner"></div>
 
+  <!-- 调试面板：` 或 F2 开关；index.html?debug=1 自动打开。
+       只在本地/线上想偷懒跳关时用，正式游玩可以完全不开。 -->
+  <div id="debug-panel" class="debug-panel" aria-hidden="true">
+    <div class="dbg-head">
+      <b>DEBUG</b>
+      <span class="dbg-stat" id="dbg-stat">--</span>
+      <button id="dbg-close" class="dbg-x" type="button" title="关闭">×</button>
+    </div>
+    <div class="dbg-row">
+      <button id="dbg-prev" class="dbg-btn" type="button">‹ 上一关</button>
+      <button id="dbg-next" class="dbg-btn" type="button">下一关 ›</button>
+    </div>
+    <div class="dbg-row">
+      <input id="dbg-wave-input" class="dbg-input" type="number" min="1" max="13" step="1" value="1">
+      <button id="dbg-jump" class="dbg-btn" type="button">跳转</button>
+      <button id="dbg-boss" class="dbg-btn" type="button">BOSS</button>
+    </div>
+    <div class="dbg-row">
+      <button id="dbg-god" class="dbg-btn" type="button">无敌 OFF</button>
+      <button id="dbg-heal" class="dbg-btn" type="button">补满</button>
+    </div>
+    <div class="dbg-hint">` / F2 开关面板<br>菜单或结算界面点跳关会自动开局</div>
+  </div>
+
   <div id="menu-screen" class="screen">
     <div class="panel">
       <div class="tag"><span>//</span> STATIONARY SHOOTER</div>

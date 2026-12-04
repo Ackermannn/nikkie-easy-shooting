@@ -1189,3 +1189,101 @@ body {
   /* 残血余烬明灭也停掉，静态破碎外观已经足够表达 */
   .cover.critical i.cover-damage { animation: none; opacity: .95; }
 }
+
+/* ---------- 调试面板（` / F2 开关，默认收起） ---------- */
+.debug-panel {
+  position: absolute;
+  left: 1.6em;
+  top: 8.4em;
+  z-index: 12;
+  width: 19em;
+  padding: .7em .8em .8em;
+  background: rgba(4, 8, 13, .86);
+  border: 1px solid var(--cyan-dim);
+  border-radius: .6em;
+  box-shadow: 0 1em 2.6em rgba(0, 0, 0, .5), inset 0 0 0 1px rgba(255, 255, 255, .04);
+  font-family: var(--mono);
+  font-size: .72em;
+  color: #9fd8ee;
+  opacity: 0;
+  transform: translateY(-.4em);
+  pointer-events: none;
+  transition: opacity .16s ease, transform .16s ease;
+}
+.debug-panel.show { opacity: 1; transform: none; pointer-events: auto; }
+
+.dbg-head {
+  display: flex; align-items: center; gap: .5em;
+  margin-bottom: .6em;
+  letter-spacing: .14em;
+}
+.dbg-head b { color: var(--cyan); font-size: 1em; }
+.dbg-stat {
+  flex: 1;
+  min-width: 0;
+  color: #7f93a6;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dbg-x {
+  width: 1.6em; height: 1.6em;
+  padding: 0;
+  border: 1px solid rgba(143, 240, 255, .25);
+  border-radius: .3em;
+  background: transparent;
+  color: #7f93a6;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+.dbg-x:hover { color: var(--cyan-bright); border-color: var(--cyan-dim); }
+
+.dbg-row { display: flex; gap: .4em; margin-bottom: .4em; }
+
+.dbg-btn {
+  flex: 1;
+  min-width: 0;
+  padding: .5em .4em;
+  border: 1px solid rgba(143, 240, 255, .22);
+  border-radius: .35em;
+  background: rgba(34, 211, 238, .08);
+  color: #c9eefb;
+  font: inherit;
+  letter-spacing: .04em;
+  cursor: pointer;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.dbg-btn:hover { background: rgba(34, 211, 238, .18); border-color: rgba(143, 240, 255, .5); }
+.dbg-btn:active { background: rgba(34, 211, 238, .3); }
+.dbg-btn.on {
+  background: rgba(125, 255, 176, .16);
+  border-color: rgba(125, 255, 176, .6);
+  color: #b7ffcf;
+  box-shadow: 0 0 .6em rgba(125, 255, 176, .25);
+}
+
+.dbg-input {
+  width: 3.6em;
+  padding: .45em .3em;
+  border: 1px solid rgba(143, 240, 255, .22);
+  border-radius: .35em;
+  background: rgba(255, 255, 255, .05);
+  color: #e7fbff;
+  font: inherit;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+.dbg-input:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 .5em rgba(34, 211, 238, .35); }
+.dbg-input::-webkit-outer-spin-button,
+.dbg-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+.dbg-hint { margin-top: .5em; color: #5d7183; letter-spacing: 0; }
+
+/* 面板上的鼠标操作绝不能漏到游戏里（否则点一次按钮就开一枪） */
+.debug-panel input { user-select: text; }
+
+/* 键盘焦点只在键盘操作时可见，鼠标点完不留亮边 */
+.dbg-btn:focus { outline: none; }
+.dbg-btn:focus-visible { outline: 1px solid var(--cyan); outline-offset: 1px; }

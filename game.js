@@ -1201,6 +1201,7 @@
 
   function damagePlayer(dmg) {
     if (G.state !== 'playing') return;
+    if (DBG.god) return;   // 调试无敌：伤害整条链路直接短路，掩体仍然会被打塌
     G.hp = Math.max(0, G.hp - dmg);
     G.shake = Math.max(G.shake, 8);
     hurtFlash();
@@ -2354,6 +2355,151 @@
     requestAnimationFrame(frame);
   }
 
+  /* ------------------------------ 调试 ------------------------------
+     入口有三条，互不冲突：
+       ① ` 或 F2 开关面板（游戏里、菜单里都能按）
+       ② index.html?debug=1 进页面自动打开
+       ③ 控制台 window.RAPI_DEBUG，不受面板开关影响
+     目前只挂了「跳关 / 无敌 / 补满」三个功能，刻意不碰分数与命中率统计，
+     免得调试数值污染 best 存档。 */
+  const DBG = { on: false, god: false };
+  const dbgPanel = $('debug-panel');
+  let dbgTimer = 0;
+
+  function debugText(msg, color) {
+    addText(W / 2, 340, msg, color || '#9fe6ff', 18, 0.15);
+  }
+
+  // 跳关 = 按目标关重开：清掉当前波的人和队列（不给分、不计击杀），
+  // 生命 / 弹匣 / 掩体补满，避免"跳到第 12 关只剩 8 滴血"这种没法测的状态。
+  function debugJump(n) {
+    if (G.state === 'menu' || G.state === 'over' || G.state === 'clear') startGame();
+    if (G.state === 'paused') {
+      G.state = 'playing';
+      gameEl.classList.remove('paused');
+      hideScreens();
+    }
+    if (G.state !== 'playing') return false;
+
+    const target = clamp(Math.round(n) || 1, 1, BOSS_WAVE);
+
+    G.enemies.length = 0;
+    G.spawnQueue.length = 0;
+    G.packs.length = 0;
+    G.particles.length = 0;
+    G.texts.length = 0;
+    G.tracers.length = 0;
+    G.inWave = false;
+    G.waveDelay = 0;
+    G.firing = false;
+    G.inCover = false;
+    G.reloading = false;
+    G.reloadT = 0;
+    charEl.classList.remove('in-cover', 'reloading');
+    gameEl.classList.remove('in-cover');
+
+    G.hp = MAX_HP;
+    restoreCover();
+    refillAmmo();
+
+    G.wave = target - 1;      // startWave 会自增到 target
+    startWave();
+    updateHud();
+    debugText('DEBUG // 跳至 WAVE ' + String(target).padStart(2, '0'));
+    return target;
+  }
+
+  function debugGod(v) {
+    DBG.god = !!v;
+    gameEl.classList.toggle('god', DBG.god);
+    debugSync();
+    if (G.state === 'playing') {
+      debugText(DBG.god ? '无敌 ON' : '无敌 OFF', DBG.god ? '#7dffb0' : '#9aa7b6');
+    }
+  }
+
+  function debugHeal() {
+    if (G.state !== 'playing' && G.state !== 'paused') return;
+    G.hp = MAX_HP;
+    restoreCover();
+    refillAmmo();
+    updateHud();
+    debugText('生命 / 弹匣 / 掩体 已补满', '#7dffb0');
+  }
+
+  function debugSync() {
+    const stat = $('dbg-stat');
+    if (stat) {
+      const st = { playing: 'LIVE', paused: 'PAUSE', menu: 'MENU', over: 'OVER', clear: 'CLEAR' }[G.state] || G.state;
+      stat.textContent = 'W' + String(G.wave).padStart(2, '0') + ' ' + st +
+        ' · 敌' + G.enemies.length + (DBG.god ? ' · ∞' : '');
+    }
+    const gi = $('dbg-wave-input');
+    if (gi && document.activeElement !== gi) gi.value = String(G.wave || 1);
+    const gb = $('dbg-god');
+    if (gb) {
+      gb.textContent = DBG.god ? '无敌 ON' : '无敌 OFF';
+      gb.classList.toggle('on', DBG.god);
+    }
+  }
+
+  function debugToggle(force) {
+    DBG.on = typeof force === 'boolean' ? force : !DBG.on;
+    dbgPanel.classList.toggle('show', DBG.on);
+    dbgPanel.setAttribute('aria-hidden', DBG.on ? 'false' : 'true');
+    if (DBG.on) debugSync();
+  }
+
+  // 面板上的指针事件全部截住：否则点按钮会透到 gameEl 的 mousedown 上，顺手开一枪
+  ['mousedown', 'mouseup', 'mousemove', 'click', 'contextmenu'].forEach((type) => {
+    dbgPanel.addEventListener(type, (e) => e.stopPropagation());
+  });
+
+  $('dbg-close').addEventListener('click', () => debugToggle(false));
+  $('dbg-prev').addEventListener('click', () => debugJump(Math.max(1, G.wave)));
+  $('dbg-next').addEventListener('click', () => {
+    if (G.wave >= BOSS_WAVE) return debugText('已经是最后一关', '#ffd166');
+    debugJump(G.wave + 1);
+  });
+  $('dbg-jump').addEventListener('click', () => debugJump($('dbg-wave-input').value));
+  $('dbg-wave-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') debugJump(e.currentTarget.value);
+  });
+  $('dbg-boss').addEventListener('click', () => debugJump(BOSS_WAVE));
+  $('dbg-god').addEventListener('click', () => debugGod(!DBG.god));
+  $('dbg-heal').addEventListener('click', debugHeal);
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'F2' || (e.code === 'Backquote' && e.target !== $('dbg-wave-input'))) {
+      e.preventDefault();
+      debugToggle();
+    }
+  });
+
+  if (/[?&]debug(=|&|$)/.test(location.search)) debugToggle(true);
+
+  // 面板打开时低频刷状态，不占渲染循环
+  setInterval(() => {
+    if (!DBG.on) return;
+    if (++dbgTimer % 3 === 0) debugSync();
+  }, 200);
+
+  // 控制台入口：RAPI_DEBUG.wave(12) / .god(true) / .boss() / .heal() / .info()
+  window.RAPI_DEBUG = {
+    wave: (n) => debugJump(n),
+    next: () => debugJump(G.wave + 1),
+    prev: () => debugJump(Math.max(1, G.wave)),
+    boss: () => debugJump(BOSS_WAVE),
+    god: (v) => { if (v === undefined) return DBG.god; debugGod(v); return DBG.god; },
+    heal: () => debugHeal(),
+    open: () => debugToggle(true),
+    close: () => debugToggle(false),
+    info: () => ({
+      state: G.state, wave: G.wave, hp: G.hp, god: DBG.god,
+      enemies: G.enemies.length, queue: G.spawnQueue.length, score: G.score,
+    }),
+  };
+
   /* ------------------------------ 启动 ------------------------------ */
   buildPips();
   updateHud();
@@ -2385,6 +2531,6 @@
   // 首次进入游戏时解锁音频
   document.addEventListener('pointerdown', () => { SFX.init(); SFX.voiceInit(); }, { once: true });
 
-  // 调试句柄：index.html?debug 时暴露内部状态
+  // 兼容旧习惯：index.html?debug 时同时把内部状态挂到 window.G
   if (/[?&]debug/.test(location.search)) window.G = G;
 })();

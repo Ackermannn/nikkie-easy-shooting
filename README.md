@@ -49,6 +49,28 @@ PORT=8080 node serve.js
 
 开启 GitHub Pages 后访问：<https://ackermannn.github.io/nikkie-easy-shooting/>
 
+## 调试模式
+
+- 三种打开方式：
+  - 按 `` ` ``（Backquote）或 `F2` 开关调试面板，游戏内、菜单里都能按
+  - 页面地址加 `?debug=1`（如 `index.html?debug=1`），进入时自动打开面板
+  - 浏览器控制台调用 `window.RAPI_DEBUG`，不受面板开关影响：
+
+```js
+RAPI_DEBUG.wave(12)   // 跳到第 12 关
+RAPI_DEBUG.god(true) // 开启无敌
+RAPI_DEBUG.boss()    // 直接跳到 Boss 关
+RAPI_DEBUG.heal()    // 补满玩家生命
+RAPI_DEBUG.info()    // 查看当前状态
+// 另有 next() / prev() / open() / close()
+```
+
+- 面板控件：上一关 / 下一关、输入关号后跳转、直达 BOSS、无敌开关、补满生命，状态行实时显示当前关号与血量；面板点击不会触发开火。
+- 限制说明：
+  - 跳关会清空场上敌人与子弹并直接切到目标关，不计分、不更新历史最高分
+  - 无敌只屏蔽玩家受伤，掩体仍会被打掉
+  - 调试产生的数值不写入 best 存档
+
 ## 目录结构
 
 ```
