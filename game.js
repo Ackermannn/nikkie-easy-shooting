@@ -161,6 +161,17 @@
     coverAlive: true,
   };
 
+  /* ---- 状态写入入口（纯赋值，不夹带行为） ----
+     setInCover 默认只写 inCover、不动 firing；enterCover 那种"进掩体连带
+     清扳机"的耦合，必须用第二个参数 force 显式打开。breakCover /
+     restoreCover / endGame / clearGame / 调试跳关都只清 inCover。 */
+  function setFiring(v) { G.firing = !!v; }
+  function setMouseDown(v) { G.mouseDown = !!v; }
+  function setInCover(v, force) {
+    G.inCover = !!v;
+    if (force) setFiring(false);
+  }
+
   try {
     G.best = parseInt(localStorage.getItem('rapi-best') || '0', 10) || 0;
   } catch (e) { G.best = 0; }
@@ -802,17 +813,17 @@
     // 左键 = 出掩体射击
     G.probeT = 0; // 手动探头：取消待执行的自动探头
     if (G.inCover) exitCover();
-    G.mouseDown = true;
-    G.firing = true;
+    setMouseDown(true);
+    setFiring(true);
     tryFire(0);
   });
 
   window.addEventListener('mouseup', (e) => {
-    if (e.button === 0) { G.mouseDown = false; G.firing = false; }
+    if (e.button === 0) { setMouseDown(false); setFiring(false); }
   });
   window.addEventListener('blur', () => {
-    G.mouseDown = false;
-    G.firing = false;
+    setMouseDown(false);
+    setFiring(false);
     G.probeT = 0;
     exitCover();
     if (G.state === 'playing') togglePause();
@@ -1226,8 +1237,7 @@
   function enterCover() {
     if (G.state !== 'playing' || G.inCover) return;
     if (!G.coverAlive) return;
-    G.inCover = true;
-    G.firing = false;
+    setInCover(true, true); // 进掩体连带清掉扳机（既有耦合，force 显式保留）
     charEl.classList.add('in-cover');
     gameEl.classList.add('in-cover');
     SFX.click(520, 0.10, 0.06);
@@ -1236,7 +1246,7 @@
 
   function exitCover() {
     if (!G.inCover) return;
-    G.inCover = false;
+    setInCover(false);
     charEl.classList.remove('in-cover');
     gameEl.classList.remove('in-cover');
     updateAmmo();
@@ -1269,7 +1279,7 @@
   function breakCover() {
     if (!G.coverAlive) return;
     G.coverAlive = false;
-    G.inCover = false;
+    setInCover(false);
     charEl.classList.remove('in-cover');
     gameEl.classList.remove('in-cover');
     coverEl.classList.add('destroyed');
@@ -1309,7 +1319,7 @@
     coverEl.classList.remove('destroyed', 'hit', 'critical');
     updateCoverBar(true);
     if (G.inCover) {
-      G.inCover = false;
+      setInCover(false);
       charEl.classList.remove('in-cover');
       gameEl.classList.remove('in-cover');
       updateAmmo();
@@ -1502,7 +1512,7 @@
     if (G.probeT > 0) return;
     G.probeT = 0;
     if (G.inCover) exitCover();
-    G.firing = G.mouseDown;
+    setFiring(G.mouseDown);
   }
 
   /* ------------------------------ 粒子 / 文字 ------------------------------ */
@@ -1653,8 +1663,8 @@
     G.reloading = false;
     G.reloadT = 0;
     G.fireCd = 0;
-    G.firing = false;
-    G.mouseDown = false;
+    setFiring(false);
+    setMouseDown(false);
     G.probeT = 0;
     G.tutShown = false;
     G.bloom = 0;
@@ -1671,7 +1681,7 @@
     G.waveDelay = 0.7;
 
     charEl.classList.remove('reloading');
-    G.inCover = false;
+    setInCover(false);
     charEl.classList.remove('in-cover');
     gameEl.classList.remove('in-cover');
     // 掩体每局重铸：满血、可见、裂缝清零
@@ -1698,7 +1708,7 @@
   function togglePause() {
     if (G.state === 'playing') {
       G.state = 'paused';
-      G.firing = false;
+      setFiring(false);
       G.probeT = 0;
       exitCover();
       gameEl.classList.add('paused');
@@ -1712,8 +1722,8 @@
 
   function backToMenu() {
     G.state = 'menu';
-    G.firing = false;
-    G.mouseDown = false;
+    setFiring(false);
+    setMouseDown(false);
     G.probeT = 0;
     G.reloading = false;
     stopAllVoice();
@@ -1722,11 +1732,11 @@
 
   function endGame() {
     G.state = 'over';
-    G.firing = false;
-    G.mouseDown = false;
+    setFiring(false);
+    setMouseDown(false);
     G.probeT = 0;
     G.reloading = false;
-    G.inCover = false;
+    setInCover(false);
     charEl.classList.remove('reloading', 'in-cover');
     gameEl.classList.remove('paused', 'in-cover');
     G.best = Math.max(G.best, G.score);
@@ -1754,11 +1764,11 @@
   // 和 endGame 同样先锁状态再填面板；区别是给的是"全 部 击 破"而不是失败
   function clearGame() {
     G.state = 'clear';
-    G.firing = false;
-    G.mouseDown = false;
+    setFiring(false);
+    setMouseDown(false);
     G.probeT = 0;
     G.reloading = false;
-    G.inCover = false;
+    setInCover(false);
     charEl.classList.remove('reloading', 'in-cover');
     gameEl.classList.remove('paused', 'in-cover');
     G.best = Math.max(G.best, G.score);
@@ -2434,10 +2444,10 @@
     G.tracers.length = 0;
     G.inWave = false;
     G.waveDelay = 0;
-    G.firing = false;
-    G.mouseDown = false;
+    setFiring(false);
+    setMouseDown(false);
     G.probeT = 0;
-    G.inCover = false;
+    setInCover(false);
     G.reloading = false;
     G.reloadT = 0;
     charEl.classList.remove('in-cover', 'reloading');
