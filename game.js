@@ -15,6 +15,8 @@
   const FIRE_INTERVAL = 0.115;
   const MAG_SIZE = 30;
   const RELOAD_TIME = 1.2;
+  // 换弹收尾延迟：弹匣拍入后在掩体里再停这一小段，随后自动探头
+  const RELOAD_PROBE_DELAY = 0.15;
   const MAX_HP = 100;
   const SPAWN_Z = 34;
 
@@ -137,6 +139,8 @@
     reloadT: 0,
     fireCd: 0,
     firing: false,
+    mouseDown: false,    // 左键物理按住状态：自动探头时据此还原 firing
+    probeT: 0,           // 换弹收尾待自动探头的剩余秒数，0 表示无待执行探头
     aimX: W / 2,
     aimY: H / 2,
     bloom: 0,
@@ -787,6 +791,7 @@
     if (e.button === 2) {
       e.preventDefault();
       // 右键 = 切换掩体：进掩体后一直待着（松手不退出），再点一次才出来
+      G.probeT = 0; // 手动切换掩体：取消待执行的自动探头，避免二次 exitCover
       if (G.inCover) exitCover();
       else enterCover();
       return;
@@ -794,16 +799,20 @@
     if (e.button !== 0) return;
     e.preventDefault();
     // 左键 = 出掩体射击
+    G.probeT = 0; // 手动探头：取消待执行的自动探头
     if (G.inCover) exitCover();
+    G.mouseDown = true;
     G.firing = true;
     tryFire(0);
   });
 
   window.addEventListener('mouseup', (e) => {
-    if (e.button === 0) G.firing = false;
+    if (e.button === 0) { G.mouseDown = false; G.firing = false; }
   });
   window.addEventListener('blur', () => {
+    G.mouseDown = false;
     G.firing = false;
+    G.probeT = 0;
     exitCover();
     if (G.state === 'playing') togglePause();
   });
@@ -1459,6 +1468,7 @@
   function refillAmmo() {
     G.reloading = false;
     G.reloadT = 0;
+    G.probeT = 0;
     G.ammo = MAG_SIZE;
     charEl.classList.remove('reloading');
     crossEl.style.setProperty('--rd', '100.53');
@@ -1477,8 +1487,21 @@
       crossEl.style.setProperty('--rd', '100.53');
       charEl.classList.remove('reloading');
       SFX.reloadEnd();
+      // 收尾仍留在掩体里，走帧循环倒计时后自动探头（见 updateProbe）
+      if (G.inCover) G.probeT = RELOAD_PROBE_DELAY;
       updateHud();
     }
+  }
+
+  // 换弹收尾探头倒计时：只在 playing 状态递减，暂停/切关/回菜单/跳关处清零；
+  // 到点自动出掩体，并把 firing 还原成左键是否仍按住的真值。
+  function updateProbe(dt) {
+    if (G.probeT <= 0) return;
+    G.probeT -= dt;
+    if (G.probeT > 0) return;
+    G.probeT = 0;
+    if (G.inCover) exitCover();
+    G.firing = G.mouseDown;
   }
 
   /* ------------------------------ 粒子 / 文字 ------------------------------ */
@@ -1549,6 +1572,7 @@
   /* ------------------------------ 波次 ------------------------------ */
   function startWave() {
     G.wave++;
+    G.probeT = 0; // 进新一波：清掉上一波遗留的待执行探头
 
     // 第 13 关：不再刷小兵队列，直接放 Boss（设计稿里"12 关后直接进 Boss"）
     if (G.wave === BOSS_WAVE) {
@@ -1622,6 +1646,8 @@
     G.reloadT = 0;
     G.fireCd = 0;
     G.firing = false;
+    G.mouseDown = false;
+    G.probeT = 0;
     G.bloom = 0;
     G.shake = 0;
     G.hurtT = 0;
@@ -1664,6 +1690,7 @@
     if (G.state === 'playing') {
       G.state = 'paused';
       G.firing = false;
+      G.probeT = 0;
       exitCover();
       gameEl.classList.add('paused');
       showScreen('pause-screen');
@@ -1677,6 +1704,8 @@
   function backToMenu() {
     G.state = 'menu';
     G.firing = false;
+    G.mouseDown = false;
+    G.probeT = 0;
     G.reloading = false;
     stopAllVoice();
     showScreen('menu-screen');
@@ -1685,6 +1714,8 @@
   function endGame() {
     G.state = 'over';
     G.firing = false;
+    G.mouseDown = false;
+    G.probeT = 0;
     G.reloading = false;
     G.inCover = false;
     charEl.classList.remove('reloading', 'in-cover');
@@ -1715,6 +1746,8 @@
   function clearGame() {
     G.state = 'clear';
     G.firing = false;
+    G.mouseDown = false;
+    G.probeT = 0;
     G.reloading = false;
     G.inCover = false;
     charEl.classList.remove('reloading', 'in-cover');
@@ -2328,6 +2361,7 @@
       updateWaves(dt);
       updateEnemies(dt);
       updateReload(dt);
+      updateProbe(dt);
       tryFire(dt);
 
       G.shake = Math.max(0, G.shake - dt * 42);
@@ -2392,6 +2426,8 @@
     G.inWave = false;
     G.waveDelay = 0;
     G.firing = false;
+    G.mouseDown = false;
+    G.probeT = 0;
     G.inCover = false;
     G.reloading = false;
     G.reloadT = 0;
