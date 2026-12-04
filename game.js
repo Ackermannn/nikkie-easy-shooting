@@ -141,6 +141,7 @@
     firing: false,
     mouseDown: false,    // 左键物理按住状态：自动探头时据此还原 firing
     probeT: 0,           // 换弹收尾待自动探头的剩余秒数，0 表示无待执行探头
+    tutShown: false,     // 首关掩体引导是否已弹出（每局一次）
     aimX: W / 2,
     aimY: H / 2,
     bloom: 0,
@@ -1592,6 +1593,13 @@
     G.spawnT = 0.5;
     G.inWave = true;
     showBanner('WAVE ' + String(G.wave).padStart(2, '0'), G.wave % 5 === 0);
+    // 首关一次性掩体引导：走 addText 延迟出场，不阻塞瞄准开火；排在横幅之后错开
+    if (G.wave === 1 && !G.tutShown) {
+      G.tutShown = true;
+      addText(W / 2, 290, '右键缩进挡板，躲着时子弹打不到人', '#9fd8ee', 19, 1.0);
+      addText(W / 2, 322, '左键探头开火', '#eaf6ff', 19, 1.4);
+      addText(W / 2, 354, '挡板会被打塌，清完一波自动回满', '#22d3ee', 19, 1.8);
+    }
     SFX.wave();
     updateHud();
   }
@@ -1648,6 +1656,7 @@
     G.firing = false;
     G.mouseDown = false;
     G.probeT = 0;
+    G.tutShown = false;
     G.bloom = 0;
     G.shake = 0;
     G.hurtT = 0;
